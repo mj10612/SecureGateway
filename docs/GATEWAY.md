@@ -1,6 +1,6 @@
 # Automatic subscription integration
 
-SecureGateway 2.21.7 provides an experimental authenticated loopback gateway for Claude Code and
+SecureGateway 2.21.8 provides an experimental authenticated loopback gateway for Claude Code and
 Codex. Set it up once, then use their normal commands. Requests are masked automatically;
 replies and tool arguments are restored before the CLI displays or executes them. The next
 request masks restored history again. No agent hooks are registered.
@@ -907,6 +907,11 @@ Precedence, highest first:
    `전화번호`, `사업자번호` …) joined by `:`/`=`/`#`/`is`, or by a space for values of four
    or more digits. Tool-argument fields named like these labels keep their literal alias.
 4. The public-number policy above.
+
+From 2.21.8, grouped Korean mobile, landline, VoIP and toll-free numbers
+with hyphens or spaces also qualify as sensitive spans, including `+82`
+forms. An attached Korean particle or copula stays outside the number's
+alias.
 
 Alphanumeric identifiers (`ABC-123`, `7730abc`, a lone `v2`) keep the identifier policy
 (#326); `v2.17.0` is a version and is public. Korean numbers followed by a counter or unit

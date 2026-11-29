@@ -191,6 +191,36 @@ def test_public_numbers_next_to_sensitive_ones_stay_visible():
     assert session.restore(masked) == text
 
 
+@pytest.mark.parametrize(("phone", "suffix"), [
+    ("010-1234-5678", "로"),
+    ("010-1234-5678", "입니다"),
+    ("02-123-4567", "은"),
+    ("031-123-4567", "으로"),
+    ("070-1234-5678", "는"),
+    ("+82-10-1234-5678", "로"),
+    ("+82 2 123 4567", "은"),
+    ("02-123-4567", ""),
+    ("+82-10-1234-5678", ""),
+])
+def test_korean_phone_numbers_before_particles_are_masked(phone, suffix):
+    text = f"{phone}{suffix} 확인."
+    assert numbers.sensitive_number_spans(text) == [(0, len(phone))]
+    session = plain()
+    masked = outbound(session, text)
+    engine_text, restored = engine_mask(text)
+    for output in (masked, engine_text):
+        assert output.split()[0].endswith(suffix)
+        without_alias = re.sub(r"private_symbol_\d+|\[[A-Z]+_\d+\]", "", output)
+        assert not re.search(r"\d", without_alias)
+    assert session.restore(masked) == restored == text
+
+
+@pytest.mark.parametrize("value", ["2026-11-20입니다", "01-123-4567로", "010-1234-56789로"])
+def test_korean_phone_detection_respects_public_number_boundaries(value):
+    assert numbers.sensitive_number_spans(value) == []
+    assert numbers.public_number_spans(value) == [(0, len(value))]
+
+
 def test_secrets_and_alphanumeric_identifiers_keep_existing_policy():
     session = plain()
     text = "Use sk-abcdefghijklmnop1234 for part ABC-123 and build 7730abc."
