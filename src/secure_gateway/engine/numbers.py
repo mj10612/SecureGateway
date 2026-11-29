@@ -100,6 +100,9 @@ def _label_pattern() -> re.Pattern[str]:
 
 
 _SENSITIVE_LABEL = _label_pattern()
+# Recognize a particle or copula without consuming it into the private span.
+# Require a word boundary after the suffix and reject parts of longer numbers.
+_KOREAN_PHONE_END = rf"(?:(?=(?:{_KOREAN_TAIL}){{1,2}}(?!\w))|(?!\w|[-.,]\d))"
 _SENSITIVE_SHAPES = (
     # Card numbers grouped 4-4-4-4 or 4-6-5 with one consistent separator.
     re.compile(r"(?<![\w.+-])(?:\d{4}([- ])\d{4}\1\d{4}\1\d{4}|\d{4}([- ])\d{6}\2\d{5})(?![\w]|[-.,]\d)"),
@@ -107,6 +110,11 @@ _SENSITIVE_SHAPES = (
     re.compile(r"(?<![\w.+-])\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])-[1-8]\d{6}(?![\w]|[-.,]\d)"),
     # Korean business registration numbers.
     re.compile(r"(?<![\w.+-])\d{3}-\d{2}-\d{5}(?![\w]|[-.,]\d)"),
+    # Korean mobile, landline, VoIP and toll-free numbers with grouped digits.
+    re.compile(
+        r"(?<![\w.+-])(?:0|\+82[- ]?0?)(?:1[016789]|2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70|80)"
+        rf"([- ])[0-9]{{3,4}}\1[0-9]{{4}}{_KOREAN_PHONE_END}"
+    ),
     # Korean mobile numbers without separators and E.164 numbers.
     re.compile(r"(?<![\w.+-])01[016789]\d{7,8}(?![\w]|[.,]\d)"),
     re.compile(r"(?<![\w+])\+\d{9,15}(?![\w]|[.,]\d)"),
