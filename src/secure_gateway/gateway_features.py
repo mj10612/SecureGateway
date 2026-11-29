@@ -24,6 +24,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -110,7 +111,8 @@ def correction_terms(policy):
                 or not isinstance(record["term"], str) or not 1 <= len(record["term"]) <= 256
                 or not isinstance(record["project"], str) or record["language"] not in {"en", "ko"}
                 or record["source"] != "explicit-local-correction" or type(record["revoked"]) is not bool
-                or type(record["expires_at"]) not in {int, float}):
+                or type(record["expires_at"]) not in {int, float}
+                or (type(record["expires_at"]) is float and not math.isfinite(record["expires_at"]))):
             raise ValueError("Invalid local correction record")
         if (trusted == workspace == record["project"] and language == record["language"]
                 and not record["revoked"] and record["expires_at"] > now):

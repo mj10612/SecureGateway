@@ -1,6 +1,6 @@
 # Automatic subscription integration
 
-SecureGateway 2.21.6 provides an experimental authenticated loopback gateway for Claude Code and
+SecureGateway 2.21.7 provides an experimental authenticated loopback gateway for Claude Code and
 Codex. Set it up once, then use their normal commands. Requests are masked automatically;
 replies and tool arguments are restored before the CLI displays or executes them. The next
 request masks restored history again. No agent hooks are registered.
@@ -595,7 +595,10 @@ The Python library default is unchanged: `GatewaySession()` and
   language, honouring expiry and revocation. Only the protect-only arm is a
   product feature; the evaluation-only public-exception arm (`public_records`)
   is accepted by the session API for frozen evaluations but never by gateway
-  settings.
+  settings. Simplified records supplied directly through `GatewayFeatures`
+  must use a finite numeric `expires_at` (Unix timestamp). NaN and positive or
+  negative infinity are rejected at policy construction, just as for versioned
+  stored records. Finite past timestamps and revoked records remain inactive.
 - `attribute_bundle` protects co-present form/table fields under a trusted
   policy bound to one document hash and scope. From 2.20.0 local gateway settings
   accept `{"attribute_bundle": {"policy": POLICY}}` inside `features`.
