@@ -7,13 +7,14 @@ isolated from subscription auth, and uses the same masking/restoration path.
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from threading import Thread
+from threading import Event, Thread
 import urllib.error
 import urllib.request
 
 import pytest
 
 from secure_gateway.gateway import GatewaySession, PrivacyGateway
+from secure_gateway.gateway_stream import EventRestorer
 
 
 class XaiProvider(BaseHTTPRequestHandler):
@@ -34,6 +35,20 @@ class XaiProvider(BaseHTTPRequestHandler):
             assert "system" not in payload
             assert payload["messages"][0]["role"] == "system"
             assert "store" not in payload
+            if payload.get("stream"):
+                alias = payload["messages"][-1]["content"]
+                self.server.stream_wait_expired = False
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(chat_frame({"content": "Hello "}).encode() + b"\n\n")
+                self.wfile.flush()
+                if not self.server.release_stream.wait(4):
+                    self.server.stream_wait_expired = True
+                for delta in ({"content": alias[:4]}, {"content": alias[4:]}):
+                    self.wfile.write(chat_frame(delta).encode() + b"\n\n")
+                self.wfile.write(chat_frame({}, finish="stop").encode() + b"\n\ndata: [DONE]\n\n")
+                return
         text = json.dumps(
             payload.get("input", payload.get("messages", [])), ensure_ascii=False
         )
@@ -74,6 +89,7 @@ class XaiProvider(BaseHTTPRequestHandler):
 def xai_gateway():
     provider = ThreadingHTTPServer(("127.0.0.1", 0), XaiProvider)
     provider.requests = []
+    provider.release_stream = Event()
     Thread(target=provider.serve_forever, daemon=True).start()
     upstream = f"http://127.0.0.1:{provider.server_port}"
     gateway = PrivacyGateway(
@@ -393,6 +409,94 @@ def test_xai_upstream_ignores_environment_proxy(xai_gateway, monkeypatch):
     assert len(provider.requests) == 1
 
 
+def chat_frame(delta, index=0, finish=None):
+    return "data: " + json.dumps({"id": "chat_1", "choices": [
+        {"index": index, "delta": delta, "finish_reason": finish}
+    ]})
+
+
+def test_chat_completions_http_relays_text_before_upstream_completion(xai_gateway):
+    gateway, provider = xai_gateway
+    original = "sam@example.com"
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{gateway.server_port}/xai/v1/chat/completions",
+        json.dumps({"model": "fixture", "stream": True, "messages": [
+            {"role": "system", "content": "Reply with the requested value."},
+            {"role": "user", "content": original},
+        ]}).encode(),
+        {"X-SecureGateway-Token": "xai-local-token", "Authorization": "Bearer xai-fixture"},
+    )
+    content = []
+    started = False
+    completed = False
+    try:
+        with urllib.request.urlopen(request, timeout=6) as response:
+            for line in response:
+                if line.strip() == b"data: [DONE]":
+                    completed = True
+                    break
+                if not line.startswith(b"data:"):
+                    continue
+                text = json.loads(line[5:])["choices"][0]["delta"].get("content")
+                if text:
+                    content.append(text)
+                    if not started:
+                        assert text == "Hello " and not provider.release_stream.is_set()
+                        # The provider times out only to keep a failed test bounded.
+                        assert not provider.stream_wait_expired
+                        started = True
+                        provider.release_stream.set()
+    finally:
+        provider.release_stream.set()
+    assert completed
+    assert "".join(content) == "Hello " + original
+    assert original not in json.dumps(provider.requests[0][1])
+
+
+def test_chat_interleaved_choices_restore_split_aliases_independently():
+    session = GatewaySession()
+    values = ("first@example.com", "second@example.com")
+    aliases = [session.mask(value) for value in values]
+    restorer = EventRestorer(session, "chat_completions")
+    first = restorer.feed(chat_frame({"content": "Hello " + aliases[0][:4]}))
+    assert b"Hello " in first
+    frames = [
+        chat_frame({"content": aliases[1][:4]}, index=1),
+        chat_frame({"content": aliases[0][4:] + "!"}),
+        chat_frame({"content": aliases[1][4:]}, index=1),
+        chat_frame({}, finish="stop"),
+        chat_frame({}, index=1, finish="stop"),
+    ]
+    output = first + b"".join(restorer.feed(frame) for frame in frames) + restorer.feed("data: [DONE]")
+    actual = ["", ""]
+    for line in output.splitlines():
+        if line.startswith(b"data: {"):
+            for choice in json.loads(line[6:])["choices"]:
+                actual[choice["index"]] += choice["delta"].get("content") or ""
+    assert actual == ["Hello first@example.com!", "second@example.com"]
+
+
+def test_chat_pending_text_joins_validated_tool_group():
+    session = GatewaySession()
+    original = "sam@example.com"
+    alias = session.mask(original)
+    restorer = EventRestorer(session, "chat_completions")
+    output = restorer.feed(chat_frame({"content": "Hello " + alias[:4]}))
+    assert b"Hello " in output
+    args = json.dumps({"address": alias})
+    for delta in (
+        {"content": alias[4:], "tool_calls": [{"index": 0, "function": {"arguments": args[:8]}}]},
+        {"tool_calls": [{"index": 0, "function": {"arguments": args[8:]}}]},
+    ):
+        assert restorer.feed(chat_frame(delta)) == b""
+    output += restorer.feed(chat_frame({}, finish="tool_calls")) + restorer.feed("data: [DONE]")
+    deltas = [json.loads(line[6:])["choices"][0]["delta"]
+              for line in output.splitlines() if line.startswith(b"data: {")]
+    assert "".join(delta.get("content", "") for delta in deltas) == f"Hello {original}"
+    assert json.loads("".join(call["function"]["arguments"]
+                              for delta in deltas for call in delta.get("tool_calls", []))) == {"address": original}
+
+
 @pytest.mark.parametrize("identifier", ["privateFunction", "고객조회"])
 def test_chat_sse_split_text_reasoning_and_tool_restore(identifier):
     session = GatewaySession()
@@ -435,6 +539,13 @@ def test_chat_sse_split_text_reasoning_and_tool_restore(identifier):
         "".join(function.get("arguments", "") for function in functions)
     ) == {"file_path": identifier}
     assert "data: [DONE]" in restored
+    restorer = EventRestorer(session, "chat_completions")
+    assert all(restorer.feed(frame.rstrip("\n")) == b"" for frame in frames)
+    streamed = restorer.feed("data: [DONE]").decode()
+    assert [line for line in streamed.splitlines() if line.startswith("data:")] == [
+        line for line in restored.splitlines() if line.startswith("data:")
+    ]
+    assert restorer.finish() == b""
 
 
 @pytest.mark.skipif(

@@ -29,6 +29,12 @@ arguments. Grok executes tools locally; subsequent tool output passes through
 the same masking boundary. The gateway does not validate or authorize Grok's
 local tool execution, so retain the host's permission controls.
 
+For clients using `/xai/v1/chat/completions` with `stream: true`, version
+2.21.9 relays text incrementally at whitespace boundaries. The gateway keeps
+unfinished text for each choice so it can restore aliases that span chunks.
+When tool-call deltas arrive, the remaining events are buffered through
+stream completion for tool argument validation.
+
 API configuration is stored separately in `~/.secure-gateway/xai-api/config.json`;
 the API key is never written there. API mode runs in the foreground and has no
 login startup registration. Installation preserves the default model, other
