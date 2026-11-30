@@ -18,6 +18,7 @@ _logger = get_logger(__name__)
 # Default maximum bytes for SSE/stream input, group, and output buffers (16 MiB).
 # Bounds memory for long streams and malformed event groups; not user-configurable.
 DEFAULT_STREAM_LIMIT_BYTES = 16 * 1024 * 1024
+CHAT_TEXT_FIELDS = ("content", "reasoning_content", "refusal")
 
 
 def _cleanup_diag(category: str) -> None:
@@ -41,6 +42,8 @@ class EventRestorer:
         self.text_key = None
         self.group = []
         self.group_size = 0
+        self.chat_tails: dict[tuple[int, str], tuple[list[str], dict[str, Any], str]] = {}
+        self.chat_tail_size = 0
 
     def _emit(self, lines, event):
         body = "\n".join([line for line in lines if not line.startswith("data:")]
@@ -79,6 +82,8 @@ class EventRestorer:
         event = json.loads(data, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Invalid SSE number")))
         if not isinstance(event, dict):
             raise ValueError("Invalid SSE event")
+        if self.dialect == "chat_completions":
+            return self._feed_chat(frame, lines, event)
         kind = event.get("type")
         is_text = (kind in {"response.output_text.delta", "response.refusal.delta", "response.reasoning_summary_text.delta"}
                    or kind == "content_block_delta" and isinstance(event.get("delta"), dict)
@@ -117,22 +122,88 @@ class EventRestorer:
             return output
         output += self._flush_text()
         block = event.get("content_block", {})
-        start_group = (self.dialect == "chat_completions"
-                       or kind in {"response.function_call_arguments.delta", "response.custom_tool_call_input.delta"}
+        start_group = (kind in {"response.function_call_arguments.delta", "response.custom_tool_call_input.delta"}
                        or kind == "content_block_start" and isinstance(block, dict)
                        and block.get("type") in {"tool_use", "thinking", "redacted_thinking"})
         if self.group or start_group:
-            self.group.append(frame + "\n\n")
-            self.group_size += len(frame.encode()) + 2
-            if self.group_size > self.limit:
-                raise ValueError("SSE group budget exceeded")
-            done = (kind in {"content_block_stop", "response.function_call_arguments.done", "response.custom_tool_call_input.done", "response.output_item.done", "response.completed"}
-                    or self.dialect == "chat_completions" and any(choice.get("finish_reason") for choice in event.get("choices", []) if isinstance(choice, dict)))
-            if done:
+            self._append_group(frame + "\n\n")
+            if kind in {"content_block_stop", "response.function_call_arguments.done",
+                        "response.custom_tool_call_input.done", "response.output_item.done", "response.completed"}:
                 output += self._flush_group()
             return output
         with self.session.lock:
             return output + self.session.response((frame + "\n\n").encode(), "text/event-stream", dialect=self.dialect)
+
+    def _feed_chat(self, frame, lines, event):
+        choices = event.get("choices", [])
+        if not isinstance(choices, list):
+            raise ValueError("Invalid Chat Completions choices.")
+        has_tools = False
+        for choice in choices:
+            if not isinstance(choice, dict) or type(choice.get("index")) is not int:
+                raise ValueError("Invalid Chat Completions choice.")
+            delta = choice.get("delta", {})
+            if not isinstance(delta, dict) or not isinstance(delta.get("tool_calls", []), list):
+                raise ValueError("Invalid Chat Completions delta.")
+            has_tools |= bool(delta.get("tool_calls"))
+        if self.group or has_tools:
+            # Keep any unfinished text with the tool frames so the whole-group
+            # validator sees complete aliases and complete tool arguments.
+            self._append_group(self._drain_chat_tails(restore=False).decode() + frame + "\n\n")
+            return b""
+
+        legacy = getattr(self.session.session.reverse_store, "nonstandard_surrogates", ())
+        keep_text_group = any(any(char.isspace() for char in alias) for alias in legacy)
+        envelope = {key: value for key, value in event.items() if key not in {"choices", "usage"}}
+        for choice in choices:
+            index = choice["index"]
+            delta = choice.setdefault("delta", {})
+            finished = bool(choice.get("finish_reason"))
+            for field in CHAT_TEXT_FIELDS:
+                key = (index, field)
+                previous = self.chat_tails.pop(key, None)
+                tail = previous[2] if previous else ""
+                self.chat_tail_size -= len(tail.encode())
+                chunk = delta.get(field)
+                if chunk is not None and not isinstance(chunk, str):
+                    raise ValueError("Invalid Chat Completions text.")
+                pending = tail + (chunk or "")
+                if not pending:
+                    continue
+                if self.chat_tail_size + len(pending.encode()) > self.limit:
+                    raise ValueError("SSE token budget exceeded")
+                split = len(pending) if finished else 0
+                if not finished and not keep_text_group:
+                    for match in re.finditer(r"\s+", pending):
+                        split = match.end()
+                prefix, tail = pending[:split], pending[split:]
+                if prefix:
+                    with self.session.lock:
+                        delta[field] = self.session.restore(prefix)
+                elif isinstance(chunk, str):
+                    delta[field] = ""
+                if tail:
+                    self.chat_tails[key] = (lines, envelope, tail)
+                    self.chat_tail_size += len(tail.encode())
+        return self._emit(lines, event)
+
+    def _drain_chat_tails(self, *, restore):
+        output = []
+        for (index, field), (lines, envelope, tail) in self.chat_tails.items():
+            if restore:
+                with self.session.lock:
+                    tail = self.session.restore(tail)
+            choice = {"index": index, "delta": {field: tail}, "finish_reason": None}
+            output.append(self._emit(lines, {**envelope, "choices": [choice]}))
+        self.chat_tails.clear()
+        self.chat_tail_size = 0
+        return b"".join(output)
+
+    def _append_group(self, frame):
+        self.group_size += len(frame.encode())
+        if self.group_size > self.limit:
+            raise ValueError("SSE group budget exceeded")
+        self.group.append(frame)
 
     def _flush_group(self):
         body = "".join(self.group).encode()
@@ -148,7 +219,7 @@ class EventRestorer:
         Preserves whole-group validation for buffered tool/thinking groups.
         Never returns ``None``.
         """
-        output = self._flush_text()
+        output = self._flush_text() + self._drain_chat_tails(restore=True)
         if self.group:
             # Preserve whole-group validation, including malformed JSON errors.
             output += self._flush_group()
