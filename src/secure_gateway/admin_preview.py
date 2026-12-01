@@ -5,7 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import logging
-from threading import Semaphore
+from threading import BoundedSemaphore
 import time
 from typing import Any
 
@@ -22,7 +22,7 @@ MAX_PREVIEW_BYTES = 256 * 1024  # 256 KiB UTF-8
 MAX_CONCURRENT_PREVIEWS = 2
 PREVIEW_DEADLINE_SECONDS = 10.0
 
-_PREVIEW_SEMAPHORE = Semaphore(MAX_CONCURRENT_PREVIEWS)
+_PREVIEW_SEMAPHORE = BoundedSemaphore(MAX_CONCURRENT_PREVIEWS)
 _EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_CONCURRENT_PREVIEWS)
 
 
@@ -63,8 +63,14 @@ def _execute_preview(
     mode: str,
     language: str,
     code_language: str | None,
+    deadline: float,
 ) -> dict[str, Any]:
     """Execute masking and span alignment in a worker thread."""
+    def check_deadline() -> None:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Preview processing deadline exceeded")
+
+    check_deadline()
     start_time = time.perf_counter()
 
     # Determine language hint
@@ -79,7 +85,7 @@ def _execute_preview(
         masked = session.mask(text, code=False, language="auto")
 
     duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
-    uncertain, spans = derive_spans(session, text, masked)
+    uncertain, spans = derive_spans(session, text, masked, check_deadline=check_deadline)
 
     snapshot = gateway.get_policy_snapshot()
     unique_aliases = len({s["alias"] for s in spans}) if spans else 0
@@ -101,6 +107,7 @@ def _execute_preview(
         "manifest_version": snapshot.get("manifest_version", gateway.domain_catalog.version),
     }
 
+    check_deadline()
     return {
         "masked": masked,
         "spans": spans,
@@ -149,10 +156,12 @@ def handle_admin_preview(handler: Any) -> None:
         handler.send_body(413, b'{"error":"Input exceeds 256 KiB limit","code":"oversize"}')
         return
 
-    if not _PREVIEW_SEMAPHORE.acquire(blocking=False):
+    slots = _PREVIEW_SEMAPHORE
+    if not slots.acquire(blocking=False):
         handler.send_body(429, b'{"error":"Server busy processing other previews","code":"busy"}')
         return
 
+    submitted = False
     try:
         raw = handler.rfile.read(length)
         handler._request_body_consumed = len(raw) == length
@@ -194,10 +203,18 @@ def handle_admin_preview(handler: Any) -> None:
             handler.send_body(400, b'{"error":"code_language must be a string","code":"invalid_request"}')
             return
 
-        future = _EXECUTOR.submit(_execute_preview, handler.server, text, mode, language, code_language)
+        deadline = time.monotonic() + PREVIEW_DEADLINE_SECONDS
+        future = _EXECUTOR.submit(_execute_preview, handler.server, text, mode, language, code_language, deadline)
+        # Transfer the slot to the future. A timed-out HTTP client must not
+        # free capacity while its job can still occupy an executor worker.
+        submitted = True
+        future.add_done_callback(lambda _: slots.release())
         try:
-            result = future.result(timeout=PREVIEW_DEADLINE_SECONDS)
-        except concurrent.futures.TimeoutError:
+            result = future.result(timeout=max(0.0, deadline - time.monotonic()))
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Preview processing deadline exceeded")
+        except (concurrent.futures.TimeoutError, TimeoutError):
+            future.cancel()
             handler.send_body(504, b'{"error":"Processing deadline exceeded","code":"deadline_exceeded"}')
             return
         except ValueError as exc:
@@ -211,4 +228,5 @@ def handle_admin_preview(handler: Any) -> None:
 
         handler.send_body(200, json.dumps(result, ensure_ascii=False).encode("utf-8"))
     finally:
-        _PREVIEW_SEMAPHORE.release()
+        if not submitted:
+            slots.release()

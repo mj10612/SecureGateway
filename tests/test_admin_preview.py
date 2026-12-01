@@ -467,6 +467,78 @@ def test_preview_deadline_timeout_and_no_leakage(preview_gateway, monkeypatch, c
         unblock_event.set()
 
 
+def test_timed_out_preview_workers_keep_slots_until_they_finish(preview_gateway, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import BoundedSemaphore
+
+    from secure_gateway import admin_preview
+
+    gateway, _, _, _ = preview_gateway
+    slots = BoundedSemaphore(2)
+    release = Event()
+    started = [Event(), Event()]
+    original = admin_preview._execute_preview
+
+    def blocked_execute(server, text, *args, **kwargs):
+        started[int(text)].set()
+        release.wait(timeout=10)
+        return original(server, text, *args, **kwargs)
+
+    def preview(text):
+        return admin_post(gateway, "/admin/api/preview", {"text": text})[:2]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        monkeypatch.setattr(admin_preview, "_EXECUTOR", executor)
+        monkeypatch.setattr(admin_preview, "_PREVIEW_SEMAPHORE", slots)
+        monkeypatch.setattr(admin_preview, "_execute_preview", blocked_execute)
+        monkeypatch.setattr(admin_preview, "PREVIEW_DEADLINE_SECONDS", 0.2)
+        try:
+            for index in range(2):
+                assert preview(str(index))[0] == 504
+                assert started[index].is_set()
+            status, body = preview("0")
+            assert status == 429 and body["code"] == "busy"
+        finally:
+            release.set()
+        assert slots.acquire(timeout=5)
+        assert slots.acquire(timeout=5)
+        slots.release()
+        slots.release()
+        monkeypatch.setattr(admin_preview, "_execute_preview", original)
+        monkeypatch.setattr(admin_preview, "PREVIEW_DEADLINE_SECONDS", 10)
+        assert preview("hello")[0] == 200
+
+
+def test_completed_preview_result_after_deadline_is_discarded(preview_gateway, monkeypatch):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+
+    from secure_gateway import admin_preview
+
+    gateway, _, _, _ = preview_gateway
+    result = Future()
+    result.set_result({"masked": "late result"})
+    monkeypatch.setattr(admin_preview, "_EXECUTOR", SimpleNamespace(submit=lambda *args: result))
+    monkeypatch.setattr(admin_preview, "PREVIEW_DEADLINE_SECONDS", 0)
+    status, body, _ = admin_post(gateway, "/admin/api/preview", {"text": "hello"})
+    assert status == 504 and body["code"] == "deadline_exceeded"
+
+
+def test_alignment_invokes_deadline_check_during_search():
+    from secure_gateway.span_derivation import align_pair
+
+    checks = 0
+
+    def check_deadline():
+        nonlocal checks
+        checks += 1
+        if checks == 3:
+            raise TimeoutError
+
+    with pytest.raises(TimeoutError):
+        align_pair("one two three", "[NOUN_1] [NOUN_2] [NOUN_3]", check_deadline=check_deadline)
+
+
 def test_preview_direct_input_and_file_content_equivalence(preview_gateway, tmp_path):
     gateway, _, _, _ = preview_gateway
     sample_content = "Config file with secret_key = 192.168.1.1 and email = ops@company.org\nNew line here."

@@ -149,6 +149,8 @@ def align_pair(
     masked: str,
     known_bindings: dict[str, str] | None = None,
     restore_fn: Callable[[str], str] | None = None,
+    *,
+    check_deadline: Callable[[], None] | None = None,
 ) -> tuple[bool, list[dict[str, Any]], dict[str, str]]:
     """Align recorded pair of original and masked text by anchoring on public segments.
 
@@ -156,6 +158,8 @@ def align_pair(
     and verifies by exact reconstruction of both texts. If alignment fails or is
     ambiguous, returns (True, [], {}).
     """
+    if check_deadline is not None:
+        check_deadline()
     if CREDENTIAL_PLACEHOLDER in original or CREDENTIAL_PLACEHOLDER in masked:
         return True, [], {}
 
@@ -205,6 +209,8 @@ def align_pair(
         cur_bindings: dict[str, str],
         cur_spans: list[dict[str, Any]],
     ) -> None:
+        if check_deadline is not None:
+            check_deadline()
         if len(valid_solutions) > 1:
             return  # Ambiguity already detected
 
@@ -334,10 +340,15 @@ def derive_spans(
     original: str,
     masked: str,
     restore_fn: Callable[[str], str] | None = None,
+    *,
+    check_deadline: Callable[[], None] | None = None,
 ) -> tuple[bool, list[dict[str, Any]]]:
     """Derive aligned spans between original and masked text grounded in mappings or alignment."""
+    if check_deadline is not None:
+        check_deadline()
     mapping, extracted_restore = extract_mappings(session_or_mappings)
     if restore_fn is None:
         restore_fn = extracted_restore
-    uncertain, spans, _ = align_pair(original, masked, known_bindings=mapping, restore_fn=restore_fn)
+    uncertain, spans, _ = align_pair(original, masked, known_bindings=mapping, restore_fn=restore_fn,
+                                     check_deadline=check_deadline)
     return uncertain, spans

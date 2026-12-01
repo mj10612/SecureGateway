@@ -1,6 +1,6 @@
 # Automatic subscription integration
 
-SecureGateway 2.21.9 provides an experimental authenticated loopback gateway for Claude Code and
+SecureGateway 2.21.10 provides an experimental authenticated loopback gateway for Claude Code and
 Codex. Set it up once, then use their normal commands. Requests are masked automatically;
 replies and tool arguments are restored before the CLI displays or executes them. The next
 request masks restored history again. No agent hooks are registered.
@@ -96,7 +96,12 @@ The admin dashboard includes a **치환 결과 비교** (Masking Preview) view f
 
 - **Direct text & text files**: Supported formats include plain text and source files (UTF-8, including UTF-8 BOM, e.g., `.txt`, `.md`, `.csv`, `.json`, `.py`, `.js`, `.ts`, `.go`, `.rs`, `.c`, `.cpp`, `.java`, `.sql`, `.sh`, `.ps1`, `.log`).
 - **File limits**: Phase 1 supports **one file at a time**. Maximum text size is **256 KiB UTF-8** (262,144 bytes). Files exceeding 256 KiB are rejected client-side and server-side with HTTP 413 (`oversize`).
-- **Concurrency & deadline**: At most **2 previews** are processed concurrently (subsequent requests receive HTTP 429 `busy` immediately). Each preview has a **10-second processing deadline** (HTTP 504 `deadline_exceeded`).
+- **Concurrency and deadline**. At most **2 previews** can be admitted at once.
+  While both slots are occupied, further requests receive HTTP 429 `busy`.
+  Each preview has a **10-second processing deadline** (HTTP 504
+  `deadline_exceeded`). Span alignment checks the deadline during its search.
+  If a masking operation is still running when the deadline expires, it keeps
+  its slot until the worker exits.
 - **Unsupported formats**: PDF, DOCX, images, compressed archives (`.zip`, `.tar.gz`), and binary files (detected by NUL bytes or UTF-8 decoding errors) are rejected with clear guidance. Remote URLs are not fetched.
 
 #### Policy snapshot and operational isolation
