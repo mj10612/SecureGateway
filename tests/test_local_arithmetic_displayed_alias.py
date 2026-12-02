@@ -179,6 +179,7 @@ def test_malformed_alias_from_model_still_fails_end_to_end(operand):
     bare = issued(s)
     s.tool_dispatcher.tool.allowed.update({bare["24"]: "USD", bare["13"]: "USD"})
     upstream = chat_tool_call([operand.format(a=bare["24"]), wrap(bare["13"])])
-    with pytest.raises(ValueError, match="Local arithmetic execution failed"):
-        s.response(json.dumps(upstream, ensure_ascii=False).encode(), "application/json", dialect="chat_completions")
+    response = s.response(json.dumps(upstream, ensure_ascii=False).encode(), "application/json", dialect="chat_completions")
+    message = json.loads(response)["choices"][0]["message"]
+    assert "local_arithmetic_rejected" in message["content"] and "tool_calls" not in message
     assert s.tool_dispatcher.executed_calls == []

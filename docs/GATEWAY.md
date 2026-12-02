@@ -1,6 +1,6 @@
 # Automatic subscription integration
 
-SecureGateway 2.21.10 provides an experimental authenticated loopback gateway for Claude Code and
+SecureGateway 2.21.11 provides an experimental authenticated loopback gateway for Claude Code and
 Codex. Set it up once, then use their normal commands. Requests are masked automatically;
 replies and tool arguments are restored before the CLI displays or executes them. The next
 request masks restored history again. No agent hooks are registered.
@@ -611,7 +611,11 @@ The Python library default is unchanged: `GatewaySession()` and
   it without a policy still refuses startup. Direct callers can continue to use
   `GatewaySession(features=GatewayFeatures(attribute_bundle=policy))`.
 - `local_arithmetic` injects the `local_alias_arithmetic` tool and executes
-  calls locally, returning only a result alias. Gateway settings provide no
+  calls locally, returning only a result alias. Since 2.21.11 the gateway
+  skips automatic injection for streaming requests. In non-streaming Claude
+  Messages and Chat Completions responses, a rejected local call becomes a
+  text notice with code `local_arithmetic_rejected`. Other response text and
+  user tools are preserved. Gateway settings provide no
   per-alias unit policy, so calls are refused (fail closed) until a policy
   path exists. Actual model tool use was measured through a local MCP fixture,
   but the natural-wording experiment was rejected for default activation:
