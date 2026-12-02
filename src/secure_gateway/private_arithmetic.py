@@ -14,6 +14,7 @@ from typing import Any
 from secure_gateway.models import TokenType
 
 LOCAL_ARITHMETIC_TOOL_NAME = "local_alias_arithmetic"
+LOCAL_ARITHMETIC_REJECTED = "Local arithmetic request rejected (local_arithmetic_rejected)."
 
 # Accepted operand spellings (#375): an alias exactly as the model sees it in
 # masked text. Forced/partial-word aliases are displayed wrapped in U+27E6/U+27E7
@@ -98,13 +99,12 @@ def get_arithmetic_tool_spec(dialect: str | None = None) -> dict[str, Any]:
 
 
 def inject_arithmetic_tool(payload: dict[str, Any], dialect: str | None = None) -> tuple[dict[str, Any], bool]:
-    """Inject local arithmetic tool into request payload if not already present.
+    """Inject the local arithmetic tool only into non-streaming requests.
 
     Validates that user tools do not collide with the local arithmetic tool name.
     """
     result = deepcopy(payload)
-    spec = get_arithmetic_tool_spec(dialect)
-    tools = result.setdefault("tools", [])
+    tools = result.get("tools", [])
     if not isinstance(tools, list):
         raise ValueError("Payload tools must be a list")
 
@@ -118,7 +118,9 @@ def inject_arithmetic_tool(payload: dict[str, Any], dialect: str | None = None) 
             if name == LOCAL_ARITHMETIC_TOOL_NAME:
                 raise ValueError("User tool name collides with local arithmetic tool.")
 
-    tools.append(spec)
+    if payload.get("stream") is True:
+        return result, False
+    result.setdefault("tools", []).append(get_arithmetic_tool_spec(dialect))
     return result, True
 
 
@@ -134,6 +136,20 @@ def intercept_response_tool_calls(
     result = deepcopy(payload)
     executed: list[dict[str, Any]] = []
 
+    def execute(raw_args: Any, call_id: Any, *, decode_json: bool = False) -> tuple[str, bool]:
+        try:
+            args = json.loads(raw_args) if decode_json and isinstance(raw_args, str) else raw_args
+            if not isinstance(args, dict):
+                raise ValueError("Local arithmetic requires an argument object")
+            operation, aliases = args.get("operation"), args.get("aliases")
+            if not isinstance(operation, str) or not isinstance(aliases, list):
+                raise ValueError("Invalid local arithmetic arguments")
+            value = tool_instance.call(operation, aliases)
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return LOCAL_ARITHMETIC_REJECTED, False
+        executed.append({"call_id": call_id, "operation": operation, "aliases": aliases, "result": value})
+        return value["alias"], True
+
     # Chat Completions / OpenAI format
     if "choices" in result and isinstance(result["choices"], list):
         for choice in result["choices"]:
@@ -146,24 +162,19 @@ def intercept_response_tool_calls(
             if not isinstance(tool_calls, list):
                 continue
             remaining_calls: list[dict[str, Any]] = []
+            intercepted = False
+            rejected = False
             for call in tool_calls:
                 if not isinstance(call, dict):
                     remaining_calls.append(call)
                     continue
                 func = call.get("function", {})
                 if isinstance(func, dict) and func.get("name") == LOCAL_ARITHMETIC_TOOL_NAME:
-                    raw_args = func.get("arguments", "{}")
-                    try:
-                        args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                        op = args.get("operation")
-                        alias_list = args.get("aliases")
-                        res = tool_instance.call(op, alias_list)
-                        executed.append({"call_id": call.get("id"), "operation": op, "aliases": alias_list, "result": res})
-                        # If content was empty, populate with result alias
-                        if not message.get("content"):
-                            message["content"] = res["alias"]
-                    except (ValueError, KeyError, TypeError) as exc:
-                        raise ValueError("Local arithmetic execution failed") from exc
+                    intercepted = True
+                    text, succeeded = execute(func.get("arguments"), call.get("id"), decode_json=True)
+                    if succeeded and not message.get("content"):
+                        message["content"] = text
+                    rejected |= not succeeded
                 else:
                     remaining_calls.append(call)
 
@@ -171,24 +182,32 @@ def intercept_response_tool_calls(
                 message["tool_calls"] = remaining_calls
             else:
                 message.pop("tool_calls", None)
+                if intercepted and choice.get("finish_reason") == "tool_calls":
+                    choice["finish_reason"] = "stop"
+            if rejected:
+                content = message.get("content")
+                if isinstance(content, list):
+                    content.append({"type": "text", "text": LOCAL_ARITHMETIC_REJECTED})
+                elif isinstance(content, str) and content:
+                    message["content"] = content + "\n" + LOCAL_ARITHMETIC_REJECTED
+                else:
+                    message["content"] = LOCAL_ARITHMETIC_REJECTED
 
     # Claude format
     if "content" in result and isinstance(result["content"], list):
         remaining_blocks: list[dict[str, Any]] = []
+        intercepted = False
         for block in result["content"]:
             if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == LOCAL_ARITHMETIC_TOOL_NAME:
-                raw_input = block.get("input", {})
-                try:
-                    op = raw_input.get("operation")
-                    alias_list = raw_input.get("aliases")
-                    res = tool_instance.call(op, alias_list)
-                    executed.append({"call_id": block.get("id"), "operation": op, "aliases": alias_list, "result": res})
-                    remaining_blocks.append({"type": "text", "text": res["alias"]})
-                except (ValueError, KeyError, TypeError) as exc:
-                    raise ValueError("Local arithmetic execution failed") from exc
+                intercepted = True
+                text, _ = execute(block.get("input"), block.get("id"))
+                remaining_blocks.append({"type": "text", "text": text})
             else:
                 remaining_blocks.append(block)
         result["content"] = remaining_blocks
+        if (intercepted and result.get("stop_reason") == "tool_use"
+                and not any(isinstance(block, dict) and block.get("type") == "tool_use" for block in remaining_blocks)):
+            result["stop_reason"] = "end_turn"
 
     return result, executed
 

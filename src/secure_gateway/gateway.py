@@ -2174,9 +2174,10 @@ class GatewaySession:
             # content: validate it with the request (name collisions, structure) but
             # never mask it, so its schema (including the operation enum) reaches the
             # provider exactly as defined (#371). It is appended after masking.
-            with_tool, _ = self.tool_dispatcher.inject_tool(payload, dialect=request_dialect)
-            validate_request(with_tool, request_dialect)
-            injected_tool = deepcopy(with_tool["tools"][-1])
+            with_tool, injected = self.tool_dispatcher.inject_tool(payload, dialect=request_dialect)
+            if injected:
+                validate_request(with_tool, request_dialect)
+                injected_tool = deepcopy(with_tool["tools"][-1])
         validate_request(payload, request_dialect)
         fields = (
             TOP_FIELDS | {"max_completion_tokens", "stop", "stream_options", "reasoning_effort", "response_format"}
