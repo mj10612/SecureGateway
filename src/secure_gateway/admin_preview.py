@@ -26,13 +26,14 @@ _PREVIEW_SEMAPHORE = BoundedSemaphore(MAX_CONCURRENT_PREVIEWS)
 _EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_CONCURRENT_PREVIEWS)
 
 
-def create_preview_session(gateway: PrivacyGateway, natural_language: str = "auto") -> GatewaySession:
+def create_preview_session(gateway: PrivacyGateway, natural_language: str = "auto",
+                           *, policy_snapshot: dict[str, Any] | None = None) -> GatewaySession:
     """Create a short-lived, preview-only GatewaySession from a gateway policy snapshot.
 
     The returned session is never registered in conversation sessions, never writes
     snapshots, and is discarded when the request completes.
     """
-    snapshot = gateway.get_policy_snapshot()
+    snapshot = gateway.get_policy_snapshot() if policy_snapshot is None else policy_snapshot
     mask_rules = tuple(snapshot["forced_rules"])
     domain_policy = dict(snapshot["domain_policy"])
 
@@ -73,21 +74,22 @@ def _execute_preview(
     check_deadline()
     start_time = time.perf_counter()
 
+    # Keep masking and provenance tied to the same captured policy.
+    snapshot = gateway.get_policy_snapshot()
     # Determine language hint
     if mode == "code":
         code_lang = code_language or language
         selected_lang = code_lang if code_lang in LANGUAGE_KEYWORDS else "auto"
-        session = create_preview_session(gateway, natural_language="auto")
+        session = create_preview_session(gateway, natural_language="auto", policy_snapshot=snapshot)
         masked = session.mask(text, code=True, language=selected_lang)
     else:
         selected_lang = language if language in SUPPORTED_LANGUAGES else "auto"
-        session = create_preview_session(gateway, natural_language=selected_lang)
+        session = create_preview_session(gateway, natural_language=selected_lang, policy_snapshot=snapshot)
         masked = session.mask(text, code=False, language="auto")
 
     duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
     uncertain, spans = derive_spans(session, text, masked, check_deadline=check_deadline)
 
-    snapshot = gateway.get_policy_snapshot()
     unique_aliases = len({s["alias"] for s in spans}) if spans else 0
     replacement_count = len(spans)
 

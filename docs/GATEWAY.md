@@ -1,6 +1,6 @@
 # Automatic subscription integration
 
-SecureGateway 2.21.11 provides an experimental authenticated loopback gateway for Claude Code and
+SecureGateway 2.21.12 provides an experimental authenticated loopback gateway for Claude Code and
 Codex. Set it up once, then use their normal commands. Requests are masked automatically;
 replies and tool arguments are restored before the CLI displays or executes them. The next
 request masks restored history again. No agent hooks are registered.
@@ -106,7 +106,7 @@ The admin dashboard includes a **치환 결과 비교** (Masking Preview) view f
 
 #### Policy snapshot and operational isolation
 
-- **Policy snapshot**: Previews use the exact policy snapshot active at request time: forced rules (`mask_rules`), domain policies (`defense`, `automotive`, `semiconductor`), and language/mode selection.
+- **Policy snapshot**: Previews use the exact policy snapshot active at request time: forced rules (`mask_rules`), domain policies (`defense`, `automotive`, `semiconductor`), and language/mode selection. Forced rules and domain settings are captured together under the policy update lock. The returned policy summary uses that same capture; changes made while masking or aligning spans affect subsequent previews, not the summary of the running preview.
 - **Independence from real conversations**: Preview sessions are short-lived, preview-only `GatewaySession` instances. They are never registered in the gateway's conversation table, never touch conversation locks, and never read or write encrypted snapshots. Generated aliases in previews are independent of existing conversation aliases.
 - **Attachment non-support**: Inspecting a file in the preview page does **NOT** mean Claude/Codex attachments are protected. Gateway inference retains its strict boundary: attachments, images, and binary files remain unsupported and blocked.
 - **Zero persistence & privacy guarantee**: Request text, masked output, alias mappings, and file names are never stored in SQLite logs, stdout/stderr, exception messages, URL queries, or browser storage (`localStorage`, `sessionStorage`, `IndexedDB`). In-memory data is discarded upon clearing the view, navigating away, or logging out. All text is rendered using safe `textContent`.

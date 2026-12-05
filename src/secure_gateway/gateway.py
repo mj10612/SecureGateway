@@ -2810,12 +2810,20 @@ class PrivacyGateway(ThreadingHTTPServer):
 
     def get_policy_snapshot(self) -> dict[str, Any]:
         """Return a read-only policy snapshot for administrative preview."""
+        # The cold catalog can take time to load; never hold admission while
+        # waiting for it. Only the mutable policy fields need an atomic capture.
+        catalog = self.domain_catalog
+        with self.admission:
+            rules: tuple[str, ...] = tuple(self.mask_rules)
+            domains = dict(self.domain_policy)
+            origin = self.domain_policy_origin
+            persistent = self.domain_policy_path is not None
         return {
-            "forced_rules": tuple(self.mask_rules),
-            "domain_policy": dict(self.domain_policy),
-            "domain_policy_version": self.domain_catalog.version + json.dumps(self.domain_policy, sort_keys=True),
-            "manifest_version": self.domain_catalog.version,
-            "domain_status": self.domain_status(),
+            "forced_rules": rules,
+            "domain_policy": domains,
+            "domain_policy_version": catalog.version + json.dumps(domains, sort_keys=True),
+            "manifest_version": catalog.version,
+            "domain_status": {**catalog.status(domains), "source": origin, "persistent": persistent},
         }
 
     def set_domain_policy(self, value):
