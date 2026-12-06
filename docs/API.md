@@ -1,6 +1,6 @@
 # Public API Reference
 
-This document describes the supported public Python surface, CLI entry points, and MCP tools for **SecureGateway 2.21.12**. It is checked by `tests/test_api_doc_331.py` against the real package exports.
+This document describes the supported public Python surface, CLI entry points, and MCP tools for **SecureGateway 2.22.0**. It is checked by `tests/test_api_doc_331.py` against the real package exports.
 
 ## Package exports (`secure_gateway.__all__`)
 
@@ -129,3 +129,32 @@ Restoration is intentionally **not** exposed as an MCP tool; use the local Pytho
 - [Gateway integration](GATEWAY.md)
 - [Local integration](LOCAL_INTEGRATION.md)
 - [ADRs](adr/README.md)
+
+
+### CLI masking explanations (2.22.0, #390)
+
+`secure-gateway mask --input-file private.txt --sensitive-term ConfidentialName --explain --json-output`
+returns JSON containing `masked`, `spans`, `uncertain`, `policy`, and `stats`.
+`--explain` also uses JSON without `--json-output`; it never prints the original
+input panel or original mapping values. Unchanged/public text remains in `masked`,
+so this local diagnostic is not a guarantee that all confidential text was found.
+Each verified span contains original/masked character offsets and the alias, not
+its original value. `uncertain=true` means alignment could not be verified; an
+empty span list in that case does not mean nothing was masked. Counts refer to
+verified aligned occurrences and unique aliases. Individual rule attribution is
+not inferred from an offset.
+
+The command uses the same CLI engine and masking options as ordinary `mask`, in
+a fresh temporary session that is cleared afterward. Existing `--session-id`
+state is untouched. Session files/passwords and snapshot budget options are
+rejected. The policy summary reports the actual selected language, mode,
+strategy, number masking and vocabulary/rule counts without their contents.
+The ordinary CLI engine does not apply gateway domain dictionaries or gateway
+feature policies: `policy_source=cli-engine`, domains are off and
+`domain_policy_version=null`. Use Admin preview to inspect configured gateway
+policies. A preview-session gateway is not started by this command.
+
+Input is limited to 256 KiB of UTF-8 for arguments, files and stdin. The ten-second
+budget is cooperative: checked before/after masking and throughout alignment,
+not a hard interruption of engine work. Size/deadline/errors produce a nonzero
+exit and a sanitized message. Existing behavior without `--explain` is unchanged.

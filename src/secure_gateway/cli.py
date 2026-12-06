@@ -510,6 +510,7 @@ def restore_hook_text(agent, state_dir, session_id):
 @click.option("--common-word", multiple=True, help="Additional ordinary vocabulary for uncommon_words mode.")
 @click.option("--sensitive-term", multiple=True)
 @click.option("--preserve", multiple=True)
+@click.option("--explain", is_flag=True, help="Explain masking offsets as isolated JSON without saving a session.")
 @click.option("--json-output", is_flag=True)
 @_file_options
 def mask(
@@ -528,10 +529,28 @@ def mask(
     max_snapshot_bytes,
     preserve,
     json_output,
+    explain,
     session_file,
     session_password,
 ):
     """Mask locally; --json-output emits the masked payload without displaying raw input."""
+    if explain:
+        from secure_gateway.mask_explanation import MAX_EXPLAIN_BYTES, explain_mask
+        if session_file is not None or session_password is not None or max_snapshot_bytes is not None:
+            raise click.UsageError("--explain uses an isolated session; session file/password/snapshot options are unsupported.")
+        text = _text_input(text, input_file, max_input_bytes=MAX_EXPLAIN_BYTES)
+        try:
+            report = explain_mask(text, mode=mode, strategy=strategy, language=language,
+                                  code_language=code_language, sql_dialect=sql_dialect,
+                                  mask_numbers=mask_numbers, sensitive_terms=set(sensitive_term),
+                                  common_vocabulary=set(common_word), custom_preserve=set(preserve),
+                                  max_mapping_bytes=max_mapping_bytes)
+        except TimeoutError:
+            raise click.ClickException("Explanation deadline exceeded.") from None
+        except (ValueError, TypeError, OSError):
+            raise click.ClickException("Explanation failed; check input size, language and masking options.") from None
+        click.echo(json.dumps(report, ensure_ascii=False, allow_nan=False))
+        return
     text = _text_input(text, input_file)
     mask_mode, strat = MaskMode(mode), SurrogateStrategy(strategy)
     with _session(
