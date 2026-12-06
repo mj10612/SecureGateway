@@ -75,20 +75,26 @@ def _execute_preview(
     start_time = time.perf_counter()
 
     # Keep masking and provenance tied to the same captured policy.
-    snapshot = gateway.get_policy_snapshot()
-    # Determine language hint
-    if mode == "code":
+    snapshot = gateway.get_policy_snapshot(wait_for_catalog=bool(text))
+    code = mode == "code"
+    if code:
         code_lang = code_language or language
         selected_lang = code_lang if code_lang in LANGUAGE_KEYWORDS else "auto"
-        session = create_preview_session(gateway, natural_language="auto", policy_snapshot=snapshot)
-        masked = session.mask(text, code=True, language=selected_lang)
     else:
         selected_lang = language if language in SUPPORTED_LANGUAGES else "auto"
-        session = create_preview_session(gateway, natural_language=selected_lang, policy_snapshot=snapshot)
-        masked = session.mask(text, code=False, language="auto")
+
+    session = None
+    masked = ""
+    if text:
+        session = create_preview_session(
+            gateway, natural_language="auto" if code else selected_lang, policy_snapshot=snapshot
+        )
+        masked = session.mask(text, code=code, language=selected_lang if code else "auto")
 
     duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
-    uncertain, spans = derive_spans(session, text, masked, check_deadline=check_deadline)
+    uncertain, spans = (False, []) if session is None else derive_spans(
+        session, text, masked, check_deadline=check_deadline
+    )
 
     unique_aliases = len({s["alias"] for s in spans}) if spans else 0
     replacement_count = len(spans)
@@ -106,7 +112,7 @@ def _execute_preview(
         "forced_rule_count": len(snapshot["forced_rules"]),
         "domains": snapshot["domain_policy"],
         "domain_policy_version": snapshot["domain_policy_version"],
-        "manifest_version": snapshot.get("manifest_version", gateway.domain_catalog.version),
+        "manifest_version": snapshot["manifest_version"],
     }
 
     check_deadline()

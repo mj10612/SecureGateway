@@ -1,6 +1,6 @@
 # Automatic subscription integration
 
-SecureGateway 2.22.0 provides an experimental authenticated loopback gateway for Claude Code and
+SecureGateway 2.22.1 provides an experimental authenticated loopback gateway for Claude Code and
 Codex. Set it up once, then use their normal commands. Requests are masked automatically;
 replies and tool arguments are restored before the CLI displays or executes them. The next
 request masks restored history again. No agent hooks are registered.
@@ -106,6 +106,7 @@ The admin dashboard includes a **치환 결과 비교** (Masking Preview) view f
 
 #### Policy snapshot and operational isolation
 
+- For empty input the preview returns zero replacements immediately. If the domain catalog has yet to load, `manifest_version` and `domain_policy_version` are `null`.
 - **Policy snapshot**: Previews use the exact policy snapshot active at request time: forced rules (`mask_rules`), domain policies (`defense`, `automotive`, `semiconductor`), and language/mode selection. Forced rules and domain settings are captured together under the policy update lock. The returned policy summary uses that same capture; changes made while masking or aligning spans affect subsequent previews, not the summary of the running preview.
 - **Independence from real conversations**: Preview sessions are short-lived, preview-only `GatewaySession` instances. They are never registered in the gateway's conversation table, never touch conversation locks, and never read or write encrypted snapshots. Generated aliases in previews are independent of existing conversation aliases.
 - **Attachment non-support**: Inspecting a file in the preview page does **NOT** mean Claude/Codex attachments are protected. Gateway inference retains its strict boundary: attachments, images, and binary files remain unsupported and blocked.
