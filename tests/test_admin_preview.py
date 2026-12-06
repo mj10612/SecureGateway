@@ -153,6 +153,30 @@ def test_preview_empty_input_and_no_changes(preview_gateway):
     assert body["uncertain"] is False
     assert body["stats"]["replacement_count"] == 0
 
+    status, warm_empty, _ = admin_post(gateway, "/admin/api/preview", {"text": ""})
+    assert status == 200
+    assert warm_empty["policy"] == body["policy"]
+
+
+def test_preview_empty_input_does_not_wait_for_cold_catalog(preview_gateway, monkeypatch):
+    gateway, _, _, _ = preview_gateway
+    # Prevent the preload thread from republishing the catalog during the test.
+    assert gateway._preload_event.wait(60)
+    monkeypatch.setattr(gateway, "_domain_catalog", None)
+
+    def waiting_for_catalog(self):
+        raise AssertionError("Empty preview tried to load the domain catalog")
+
+    monkeypatch.setattr(PrivacyGateway, "domain_catalog", property(waiting_for_catalog))
+    status, body, _ = admin_post(gateway, "/admin/api/preview", {"text": "", "mode": "code", "code_language": "python"})
+    assert status == 200
+    assert body["masked"] == ""
+    assert body["spans"] == []
+    assert body["uncertain"] is False
+    assert body["stats"]["selected_language"] == "python"
+    assert body["policy"]["manifest_version"] is None
+    assert body["policy"]["domain_policy_version"] is None
+
 
 def test_preview_sensitive_patterns_and_span_alignment(preview_gateway):
     gateway, _, _, _ = preview_gateway
