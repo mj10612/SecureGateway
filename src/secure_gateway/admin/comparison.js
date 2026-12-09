@@ -126,13 +126,16 @@
       origContent.textContent = original;
       maskContent.textContent = masked;
     } else {
+      // Backend offsets count Unicode code points, while String.slice counts UTF-16 units.
+      const originalPoints = Array.from(original);
+      const maskedPoints = Array.from(masked);
       // Build original pane
       let oCursor = 0;
       originalSpanElements = [];
       spans.forEach((span, idx) => {
         if (span.original_start > oCursor) {
           origContent.appendChild(
-            document.createTextNode(original.slice(oCursor, span.original_start))
+            document.createTextNode(originalPoints.slice(oCursor, span.original_start).join(""))
           );
         }
         const isUnrestored = Boolean(span.unrestored);
@@ -141,7 +144,7 @@
           : "diff-span diff-span-orig";
         const spanNode = el(
           "mark",
-          original.slice(span.original_start, span.original_end),
+          originalPoints.slice(span.original_start, span.original_end).join(""),
           spanClass
         );
         spanNode.setAttribute("data-span-index", String(idx));
@@ -166,8 +169,8 @@
         originalSpanElements.push(spanNode);
         oCursor = span.original_end;
       });
-      if (oCursor < original.length) {
-        origContent.appendChild(document.createTextNode(original.slice(oCursor)));
+      if (oCursor < originalPoints.length) {
+        origContent.appendChild(document.createTextNode(originalPoints.slice(oCursor).join("")));
       }
 
       // Build masked pane
@@ -176,7 +179,7 @@
       spans.forEach((span, idx) => {
         if (span.masked_start > mCursor) {
           maskContent.appendChild(
-            document.createTextNode(masked.slice(mCursor, span.masked_start))
+            document.createTextNode(maskedPoints.slice(mCursor, span.masked_start).join(""))
           );
         }
         const isUnrestored = Boolean(span.unrestored);
@@ -185,7 +188,7 @@
           : "diff-span diff-span-mask";
         const spanNode = el(
           "mark",
-          masked.slice(span.masked_start, span.masked_end),
+          maskedPoints.slice(span.masked_start, span.masked_end).join(""),
           spanClass
         );
         spanNode.setAttribute("data-span-index", String(idx));
@@ -209,8 +212,8 @@
         maskedSpanElements.push(spanNode);
         mCursor = span.masked_end;
       });
-      if (mCursor < masked.length) {
-        maskContent.appendChild(document.createTextNode(masked.slice(mCursor)));
+      if (mCursor < maskedPoints.length) {
+        maskContent.appendChild(document.createTextNode(maskedPoints.slice(mCursor).join("")));
       }
     }
 

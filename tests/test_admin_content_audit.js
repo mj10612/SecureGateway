@@ -263,4 +263,25 @@ assert.ok(ComparisonView, "ComparisonView should be exported on window");
   assert.match(noticeBanner.textContent, /대응 관계를 확인할 수 없음 \(비밀 패턴 제거됨\)/);
 }
 
+// Python supplies code point offsets. The two panes can have different UTF-16 lengths.
+{
+  const container = node();
+  const unrestored = "⟦🔍unknown⟧";
+  ComparisonView.render(container, {
+    original: `🔒 pri🔑vate & ${unrestored} tail🎉`,
+    masked: `🔒 [ENT_1] & ${unrestored} tail🎉`,
+    spans: [
+      { original_start: 2, original_end: 10, masked_start: 2, masked_end: 9, alias: "[ENT_1]" },
+      { original_start: 13, original_end: 23, masked_start: 12, masked_end: 22, alias: unrestored, unrestored: true },
+    ],
+  });
+  const [originalPane, maskedPane] = container.children[0].children[1].children;
+  const originalParts = originalPane.children[1].children;
+  const maskedParts = maskedPane.children[1].children;
+  assert.deepEqual(originalParts.map(part => part.textContent), ["🔒 ", "pri🔑vate", " & ", unrestored, " tail🎉"]);
+  assert.deepEqual(maskedParts.map(part => part.textContent), ["🔒 ", "[ENT_1]", " & ", unrestored, " tail🎉"]);
+  assert.match(originalParts[3].className, /diff-span-unrestored/);
+  assert.match(maskedParts[3].className, /diff-span-unrestored/);
+}
+
 console.log("Admin content audit UI tests passed cleanly (all 7 reasons & ComparisonView verified).");

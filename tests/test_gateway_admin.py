@@ -445,12 +445,13 @@ def test_maintenance_budget_error_is_separate_from_completion_write_failure(admi
     assert sessions["audit_error_counts"] == data["audit_error_counts"]
 
 
-def test_dashboard_audit_error_phases():
+@pytest.mark.parametrize("script", ["test_admin_audit_phases.js", "test_admin_content_audit.js"])
+def test_dashboard_dom_contract(script):
     from pathlib import Path
     import shutil
     import subprocess
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js required for dashboard DOM contract")
-    subprocess.run([node, str(Path(__file__).with_name("test_admin_audit_phases.js"))],
+    subprocess.run([node, str(Path(__file__).with_name(script))],
                    check=True, capture_output=True, text=True, timeout=15)
