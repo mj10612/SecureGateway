@@ -52,6 +52,17 @@ jobs:
       - name: Type check
         run: uv run --locked --all-extras python -m mypy src
 
+  admin-ui:
+    name: Admin UI JavaScript tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run admin UI tests
+        run: node --test "tests/test_admin_*.js"
+
   language-grammars:
     name: Independent language grammar validation
     runs-on: ubuntu-latest
