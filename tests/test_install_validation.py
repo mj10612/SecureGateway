@@ -1,15 +1,79 @@
 """Absent installs, invalid restore manifests, and interrupted shutdowns."""
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from codecs import BOM_UTF8
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from threading import Thread
 
 import pytest
 
-from secure_gateway import gateway_install
+from secure_gateway import gateway_install, gateway_uninstall
+from secure_gateway.antigravity_install import antigravity_status, configure_antigravity
 from secure_gateway.xai_install import install_api
+
+
+@pytest.mark.parametrize("prefix", [b"", BOM_UTF8], ids=["utf8", "utf8-bom"])
+@pytest.mark.parametrize("host", ["claude", "codex", "grok", "antigravity"])
+def test_host_settings_bom_install_lifecycle(tmp_path, monkeypatch, host, prefix):
+    monkeypatch.setattr(gateway_install, "stop_gateway", lambda _: False)
+    monkeypatch.setattr(gateway_uninstall, "recovery_settings", set)
+    config = tmp_path / "gateway/config.json"
+    settings_dir = tmp_path / "host"
+    settings_dir.mkdir()
+    if host == "antigravity":
+        settings = settings_dir / "mcp_config.json"
+        original = prefix + b'{"theme":"dark","mcpServers":{"personal":{"command":"keep"}}}\n'
+        settings.write_bytes(original)
+        backup = configure_antigravity(settings)
+        configure_antigravity(settings)
+        assert antigravity_status(settings)["ready"]
+        assert backup.read_bytes() == original
+        value = json.loads(settings.read_bytes())
+        assert value["theme"] == "dark"
+        value["mcpServers"]["added"] = {"command": "later"}
+        settings.write_bytes(prefix + json.dumps(value).encode())
+        configure_antigravity(settings, install=False)
+        assert json.loads(settings.read_bytes()) == {
+            "theme": "dark", "mcpServers": {"personal": {"command": "keep"}, "added": {"command": "later"}}
+        }
+        assert backup.read_bytes() == original
+        return
+
+    is_json = host == "claude"
+    settings = settings_dir / ("settings.json" if is_json else "config.toml")
+    content = b'{"theme":"dark"}\n' if is_json else b'theme = "dark"\n'
+    original = prefix + content
+    settings.write_bytes(original)
+
+    def install():
+        if host == "grok":
+            install_api(config, "grok-fixture", grok_dir=settings_dir)
+        else:
+            gateway_install.install_gateway(
+                config, agent=host, claude_dir=settings_dir, codex_dir=settings_dir,
+                startup_path=tmp_path / "startup",
+            )
+
+    install()
+    install()
+    assert b"dark" in settings.read_bytes()
+    assert gateway_install.uninstall_gateway(config)
+    assert settings.read_bytes() == original
+
+    if host != "grok":
+        install()
+        if is_json:
+            value = json.loads(settings.read_bytes())
+            value["theme"] = "light"
+            settings.write_bytes(prefix + json.dumps(value).encode())
+        else:
+            settings.write_bytes(prefix + settings.read_bytes().replace(b'"dark"', b'"light"'))
+        assert gateway_install.uninstall_gateway(config)
+        restored = settings.read_bytes()
+        assert b"light" in restored
+        assert b"secure_gateway_subscription" not in restored and b"X-SecureGateway-Token" not in restored
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory mode semantics")

@@ -100,7 +100,7 @@ def _atomic_json(path: Path, value: Any) -> None:
 
 
 def _settings(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    value = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
     if not isinstance(value, dict) or not isinstance(value.get("hooks", {}), dict):
         raise ValueError("Invalid agent settings; no settings were overwritten.")
     for entries in value.get("hooks", {}).values():
