@@ -20,6 +20,7 @@ _CREDENTIAL_FIELDS = frozenset({
     "token", "idtoken", "password", "passwd", "privatekey", "credential", "credentials", "secret",
 })
 _KINDS = frozenset({"input", "sent", "response", "tool_args", "tool_result"})
+DEFAULT_KIND_LIMIT = 1024 * 1024
 
 
 class AuditSink(Protocol):
@@ -63,11 +64,16 @@ def _sanitize(value: Any) -> tuple[Any, int]:
     raise ValueError("Invalid audit content")
 
 
+def _content_size(value: Any) -> int:
+    """Count the UTF-8 bytes of the JSON content used for the per-kind budget."""
+    return len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+
+
 class ContentAuditWriter:
     """Bounded single-worker queue for selected, pre-extracted audit content."""
 
     def __init__(self, store: AuditSink, *, queue_size: int = 256,
-                 kind_limit: int = 1024 * 1024, stream_limit: int = 2000):
+                 kind_limit: int = DEFAULT_KIND_LIMIT, stream_limit: int = 2000):
         if any(type(v) is not int or v < 1 for v in (queue_size, kind_limit, stream_limit)):
             raise ValueError("Invalid content audit limits")
         self.store = store
@@ -100,7 +106,7 @@ class ContentAuditWriter:
             protect(request_id)
         try:
             clean, count = _sanitize(content)
-            size = len(json.dumps(clean, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+            size = _content_size(clean)
         except (ValueError, TypeError, RecursionError, UnicodeError):
             self._fail(request_id)
             return policy == "continue"
@@ -135,7 +141,7 @@ class ContentAuditWriter:
             raise ValueError("Invalid audit kind")
         try:
             clean, count = _sanitize(content)
-            size = len(json.dumps(clean, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+            size = _content_size(clean)
         except (ValueError, TypeError, RecursionError, UnicodeError):
             self._fail(request_id)
             return False
