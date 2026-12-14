@@ -476,10 +476,23 @@ def run_privacy(data, *, output_dir, profile='smoke', max_seconds=300):
     return report
 
 
-def compare_reports(baseline, candidate, *, allow_dictionary_change=False):
+def _public_measurements(spans):
+    measurements = {}
+    for span in spans:
+        key = (tuple(span['path']), span['start'], span['end'])
+        if key in measurements or type(span['overmasked']) is not bool:
+            raise ValueError('Invalid public occurrence annotations.')
+        measurements[key] = span['overmasked']
+    return measurements
+
+
+def compare_reports(baseline, candidate, *, allow_dictionary_change=False, fail_on_overmasking=False):
     """Handle compare reports."""
     if baseline.get('schema_version') != 1 or candidate.get('schema_version') != 1 or baseline.get('suite') != candidate.get('suite'):
         raise ValueError('Incompatible report schemas/suites.')
+    privacy = baseline['suite'] == 'privacy'
+    if fail_on_overmasking and not privacy:
+        raise ValueError('Overmasking checks require privacy reports.')
     if baseline.get('metadata', {}).get('scoring_version') != candidate.get('metadata', {}).get('scoring_version'):
         raise ValueError('Incompatible reports: scoring_version')
     for key in ('corpus_hash', 'profile'):
@@ -506,7 +519,10 @@ def compare_reports(baseline, candidate, *, allow_dictionary_change=False):
     existing: list[dict] = []
     resolved: list[dict] = []
     integrity_regressions: list[dict] = []
-    if baseline['suite'] == 'privacy':
+    new_overmasking: list[dict] = []
+    resolved_overmasking: list[dict] = []
+    unmeasured_public: list[str] = []
+    if privacy:
         for before, after in zip(baseline['cases'], candidate['cases']):
             if before['status'] != 'completed' or after['status'] != 'completed':
                 continue
@@ -523,6 +539,18 @@ def compare_reports(baseline, candidate, *, allow_dictionary_change=False):
                     (existing if was else new).append(item)
                 elif was:
                     resolved.append(item)
+            if 'public' not in before or 'public' not in after:
+                unmeasured_public.append(after['id'])
+                continue
+            old_public = _public_measurements(before['public'])
+            new_public = _public_measurements(after['public'])
+            if old_public.keys() != new_public.keys():
+                raise ValueError('Incompatible public occurrence annotations.')
+            for (path, start, end), was in old_public.items():
+                now = new_public[(path, start, end)]
+                if was != now:
+                    changes = new_overmasking if now else resolved_overmasking
+                    changes.append({'case_id': after['id'], 'path': list(path), 'start': start, 'end': end})
         for check in ('session_isolation', 'snapshot_restart'):
             if baseline['metrics']['integrity'].get(check) is True and candidate['metrics']['integrity'].get(check) is not True:
                 integrity_regressions.append({'check': check})
@@ -544,10 +572,15 @@ def compare_reports(baseline, candidate, *, allow_dictionary_change=False):
                     elif not old[grade['id']] and grade['passed']:
                         resolved.append(item)
     complete = baseline['status'] == candidate['status'] == 'completed'
-    return {'schema_version': 1, 'suite': baseline['suite'], 'comparable': complete,
+    overmasking_regression = fail_on_overmasking and bool(new_overmasking or unmeasured_public)
+    result = {'schema_version': 1, 'suite': baseline['suite'], 'comparable': complete,
             'dictionary_manifest_changed': changed,
-            'regression': bool(new or integrity_regressions) or not complete,
+            'regression': bool(new or integrity_regressions) or overmasking_regression or not complete,
             'integrity_regressions': integrity_regressions,
             'new_exposures' if baseline['suite'] == 'privacy' else 'regressed_criteria': new,
             'existing_exposures': existing, 'resolved_exposures' if baseline['suite'] == 'privacy' else 'improved_criteria': resolved,
             'baseline_metrics': baseline['metrics'], 'candidate_metrics': candidate['metrics']}
+    if privacy:
+        result.update(new_overmasking=new_overmasking, resolved_overmasking=resolved_overmasking,
+                      overmasking_unmeasured_cases=unmeasured_public)
+    return result

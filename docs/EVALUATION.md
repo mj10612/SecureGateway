@@ -201,3 +201,10 @@ The comparison validates each settings hash, still requires the same corpus,
 profile, scoring version and other settings, and reports `dictionary_manifest_changed`.
 Without the flag, settings hashes must match exactly. This supports measuring
 dictionary updates against an immutable baseline; it does not accept new exposures.
+
+Privacy comparisons report newly overmasked and newly visible public occurrences
+in `new_overmasking` and `resolved_overmasking`, identified by case, field path
+and source offsets. Reports without public occurrence measurements list the
+affected cases in `overmasking_unmeasured_cases`. Use `--fail-on-overmasking`
+to exit with status 1 when either new overmasking or missing measurements are
+present. The release CI comparison enables this flag.

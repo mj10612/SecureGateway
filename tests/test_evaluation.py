@@ -136,6 +136,47 @@ def test_compare_detects_integrity_regressions_even_without_new_leaks(tmp_path):
     assert {'check': 'snapshot_restart'} in comparison['integrity_regressions']
 
 
+@pytest.mark.parametrize(('old', 'new', 'new_indices', 'resolved_indices'), [
+    ([False, False], [True, False], [0], []),
+    ([True, False], [False, False], [], [0]),
+    ([True, False], [False, True], [1], [0]),
+])
+def test_compare_reports_public_changes_and_optionally_fails_cli(tmp_path, old, new, new_indices, resolved_indices):
+    path = ['messages', 0, 'content']
+    baseline = {'schema_version': 1, 'suite': 'privacy', 'status': 'completed',
+                'metadata': {'scoring_version': 2, 'corpus_hash': 'fixture', 'profile': 'release', 'settings_hash': 'fixture'},
+                'metrics': {'integrity': {}}, 'cases': [{'id': 'one', 'status': 'completed', 'secrets': [],
+                    'public': [{'path': path, 'start': i * 5, 'end': i * 5 + 4, 'overmasked': masked}
+                               for i, masked in enumerate(old)]}]}
+    candidate = copy.deepcopy(baseline)
+    for span, masked in zip(candidate['cases'][0]['public'], new):
+        span['overmasked'] = masked
+    candidate['cases'][0]['public'].reverse()
+    args = ['evaluate', 'compare']
+    for side, report in [('baseline', baseline), ('candidate', candidate)]:
+        file = tmp_path / f'{side}.json'
+        file.write_text(json.dumps(report), encoding='utf-8')
+        args += [f'--{side}', str(file)]
+
+    runner = CliRunner()
+    normal = runner.invoke(main, args)
+    assert normal.exit_code == 0, normal.output
+    report = json.loads(normal.output)
+    assert [span['start'] // 5 for span in report['new_overmasking']] == new_indices
+    assert [span['start'] // 5 for span in report['resolved_overmasking']] == resolved_indices
+    strict = runner.invoke(main, args + ['--fail-on-overmasking'])
+    assert strict.exit_code == bool(new_indices), strict.output
+
+    # Older reports can lack occurrence annotations altogether.
+    del baseline['cases'][0]['public']
+    (tmp_path / 'baseline.json').write_text(json.dumps(baseline), encoding='utf-8')
+    legacy = runner.invoke(main, args)
+    assert legacy.exit_code == 0, legacy.output
+    assert json.loads(legacy.output)['overmasking_unmeasured_cases'] == ['one']
+    strict_legacy = runner.invoke(main, args + ['--fail-on-overmasking'])
+    assert strict_legacy.exit_code == 1, strict_legacy.output
+
+
 def test_compare_requires_real_compatibility_identifiers():
     from secure_gateway.evaluation import compare_reports
     report = {'schema_version': 1, 'suite': 'privacy', 'metadata': {}, 'cases': [], 'status': 'completed', 'metrics': {}}
