@@ -535,7 +535,7 @@ def _install_gateway(path: Path, agent, port, claude_dir, codex_dir, startup_pat
     for home in homes:
         settings = home / "config.toml"
         value = (
-            tomlkit.parse(settings.read_text(encoding="utf-8"))
+            tomlkit.parse(settings.read_text(encoding="utf-8-sig"))
             if settings.exists()
             else tomlkit.document()
         )

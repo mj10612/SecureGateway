@@ -68,7 +68,7 @@ def install_api(path: Path, model: str, port=38118, grok_dir=None):
             grok_dir or Path(os.environ.get("GROK_HOME", str(Path.home() / ".grok")))
         ) / "config.toml"
         value = (
-            tomlkit.parse(settings.read_text(encoding="utf-8"))
+            tomlkit.parse(settings.read_text(encoding="utf-8-sig"))
             if settings.exists()
             else tomlkit.document()
         )

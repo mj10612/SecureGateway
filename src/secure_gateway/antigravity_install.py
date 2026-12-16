@@ -10,7 +10,7 @@ from secure_gateway.hooks import _atomic_json
 
 
 def _settings(path):
-    value = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    value = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
     if not isinstance(value, dict) or not isinstance(value.get("mcpServers", {}), dict):
         raise ValueError("Antigravity configuration must contain an mcpServers object.")
     return value
