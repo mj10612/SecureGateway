@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from secure_gateway.content_audit import ContentAuditStore, _aad, _derive, _CURRENT_KDF, _LEGACY_KDF
 from secure_gateway.content_audit import IntegrityError
-from secure_gateway.content_audit_writer import _sanitize
+from secure_gateway.content_audit_writer import DEFAULT_KIND_LIMIT, _content_size, _sanitize
 
 _KINDS = frozenset({"input", "sent", "response", "tool_args", "tool_result", "review"})
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
@@ -141,10 +141,17 @@ def restore_export(store: ContentAuditStore, value: Any, passphrase: str) -> int
                 raise ValueError("Invalid restore selection")
             kind = event["kind"]
             clean, _ = _sanitize(event["content"])
-            raw = json.dumps(clean, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
-            sizes[kind] = sizes.get(kind, 0) + len(raw)
-            if sizes[kind] > 1024 * 1024:
+            # Version 1 exports preserve the capture envelope. Input from the
+            # opened marker and review events have no capture envelope.
+            content = clean
+            if (kind not in {"input", "review"} and isinstance(clean, dict)
+                    and set(clean) == {"content", "redactions"}
+                    and type(clean["redactions"]) is int and clean["redactions"] >= 0):
+                content = clean["content"]
+            sizes[kind] = sizes.get(kind, 0) + _content_size(content)
+            if sizes[kind] > DEFAULT_KIND_LIMIT:
                 raise ValueError("Invalid restore selection")
+            raw = json.dumps(clean, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
             total += len(raw) + 64
             event_data.append((kind, raw))
         prepared.append((request_id, event_data))

@@ -65,6 +65,46 @@ def test_encrypted_restore_imports_atomically_into_empty_store(tmp_path):
     target.close()
 
 
+@pytest.mark.parametrize("delta", [-1, 0])
+def test_writer_export_restores_at_content_size_boundary(tmp_path, delta):
+    with closing(ContentAuditStore(tmp_path / "source.sqlite3")) as source, closing(
+        ContentAuditStore(tmp_path / "target.sqlite3")
+    ) as target:
+        source.initialize("source-passphrase")
+        target.initialize("target-passphrase")
+        with closing(ContentAuditWriter(source)) as writer:
+            prefix = {"text": "sample", "stage": 1}
+            remaining = writer.kind_limit - len(json.dumps(prefix).encode("utf-8"))
+            text = "x" * (remaining + delta - 2)
+            assert writer.begin("sample", "block", "input")
+            assert writer.capture("sample", "response", prefix)
+            assert not writer.capture("sample", "response", text + "x" * (1 - delta))
+            assert writer.capture("sample", "response", text)
+            assert writer.finish("sample")
+            writer.drain()
+        bundle = export_requests(source, ["sample"], {"response"}, passphrase="export-passphrase")
+        assert restore_export(target, bundle, "export-passphrase") == 1
+        assert [value for kind, value in target.read("sample") if kind == "response"] == [
+            {"content": prefix, "redactions": 0}, {"content": text, "redactions": 0},
+        ]
+
+
+def test_restore_rejects_over_limit_content_without_importing_other_requests(tmp_path):
+    with closing(ContentAuditStore(tmp_path / "source.sqlite3")) as source, closing(
+        ContentAuditStore(tmp_path / "target.sqlite3")
+    ) as target:
+        source.initialize("source-passphrase")
+        target.initialize("target-passphrase")
+        source.append("valid", "response", {"content": "sample", "redactions": 0})
+        # A store entry written outside the default writer budget is still exportable.
+        source.append("oversized", "response", {"content": "x" * (1024 * 1024 - 1), "redactions": 0})
+        bundle = export_requests(source, ["valid", "oversized"], {"response"}, passphrase="export-passphrase")
+        with pytest.raises(ValueError, match="Invalid restore selection"):
+            restore_export(target, bundle, "export-passphrase")
+        assert target.read("valid") == []
+        assert target.read("oversized") == []
+
+
 def test_concurrent_retention_keeps_newest_bounded(tmp_path):
     store = ContentAuditStore(tmp_path / "audit.sqlite3", max_requests=10)
     store.initialize("store-passphrase")
