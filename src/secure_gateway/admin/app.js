@@ -11,6 +11,9 @@ let contentAuditStatus = null;
 const contentAuditRequestsMap = new Map();
 let activeAuditRequestId = null;
 let activeAuditData = null;
+let auditRequestEpoch = 0;
+let auditLockEpoch = 0;
+let auditLockPending = false;
 let auditAutoLockTimer = null;
 let auditCountdownSeconds = 0;
 const AUDIT_INACTIVITY_TIMEOUT_SEC = 600;
@@ -202,6 +205,8 @@ $("login-form").addEventListener("submit", async (event) => {
 });
 $("logout").addEventListener("click", () => {
   token = ""; generation++; resetExport(); offset = 0; $("rows").replaceChildren(); $("detail-fields").replaceChildren();
+  auditLockPending = false;
+  contentAuditStatus = null;
   $("mask-rules").value = ""; $("mask-rules-status").textContent = "";
   clearPreviewState();
   clearAuditState();
@@ -363,7 +368,18 @@ if (typeof window !== "undefined") {
   window.PreviewDecoder = { decodeFileBuffer };
 }
 
+let previewEpoch = 0;
+let previewFileEpoch = 0;
+
+function resetPreviewBusy() {
+  if ($("preview-submit")) $("preview-submit").disabled = false;
+  $("preview-status")?.removeAttribute("aria-busy");
+}
+
 function clearPreviewState() {
+  previewEpoch++;
+  previewFileEpoch++;
+  resetPreviewBusy();
   loadedFileText = "";
   loadedFileName = "";
   hasActiveResult = false;
@@ -429,6 +445,13 @@ function updateLanguageOptions() {
 
 function switchNav(hash) {
   const target = hash === "#audit" ? "audit" : hash === "#preview" ? "preview" : "overview";
+  if (target !== "preview") {
+    previewEpoch++;
+    if ($("preview-submit")?.disabled) {
+      $("preview-status").textContent = "";
+      resetPreviewBusy();
+    }
+  }
   if (target !== "audit") {
     clearAuditState();
   }
@@ -496,10 +519,12 @@ if ($("preview-text")) {
 
 if ($("preview-file-input")) {
   $("preview-file-input").addEventListener("change", (event) => {
+    const current = ++previewFileEpoch;
     const file = event.target.files && event.target.files[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
+      if (current !== previewFileEpoch) return;
       try {
         const text = decodeFileBuffer(reader.result, file.name);
         loadedFileText = text;
@@ -518,6 +543,7 @@ if ($("preview-file-input")) {
       }
     };
     reader.onerror = () => {
+      if (current !== previewFileEpoch) return;
       $("preview-status").textContent = "파일을 읽을 수 없습니다.";
     };
     reader.readAsArrayBuffer(file);
@@ -539,6 +565,7 @@ if ($("preview-submit")) {
     }
     const mode = $("preview-mode") ? $("preview-mode").value : "prose";
     const lang = $("preview-lang") ? $("preview-lang").value : "auto";
+    const current = ++previewEpoch;
 
     $("preview-submit").disabled = true;
     $("preview-status").textContent = "처리 중…";
@@ -560,6 +587,7 @@ if ($("preview-submit")) {
         cache: "no-store",
       });
 
+      if (current !== previewEpoch) return;
       if (!response.ok) {
         if (response.status === 401) throw new Error("인증 토큰이 유효하지 않습니다.");
         if (response.status === 403) throw new Error("로컬 Origin에서만 접근할 수 있습니다.");
@@ -570,6 +598,7 @@ if ($("preview-submit")) {
       }
 
       const data = await response.json();
+      if (current !== previewEpoch) return;
       hasActiveResult = true;
       if ($("preview-stale")) $("preview-stale").hidden = true;
 
@@ -610,10 +639,10 @@ if ($("preview-submit")) {
         ? "치환 완료 (구간 대응 불확실성 감지됨)"
         : "치환 결과를 정상적으로 불러왔습니다.";
     } catch (err) {
+      if (current !== previewEpoch) return;
       $("preview-status").textContent = err.message || "오류가 발생했습니다.";
     } finally {
-      $("preview-submit").disabled = false;
-      $("preview-status").removeAttribute("aria-busy");
+      if (current === previewEpoch) resetPreviewBusy();
     }
   });
 }
@@ -626,9 +655,19 @@ function setLiveStatus(msg) {
   }
 }
 
+function setAuditActionsEnabled(enabled) {
+  for (const id of ["audit-btn-export", "audit-btn-delete", "audit-review-submit"]) {
+    if ($(id)) $(id).disabled = !enabled;
+  }
+}
+
 function clearAuditState() {
+  auditRequestEpoch++;
   activeAuditRequestId = null;
   activeAuditData = null;
+  setAuditActionsEnabled(false);
+  $("audit-delete-dialog")?.close();
+  $("audit-export-dialog")?.close();
   if ($("audit-request-view")) $("audit-request-view").hidden = true;
   if ($("audit-meta-id")) $("audit-meta-id").textContent = "—";
   if ($("audit-meta-time")) $("audit-meta-time").textContent = "—";
@@ -644,6 +683,11 @@ function clearAuditState() {
   if ($("audit-stages-list")) $("audit-stages-list").replaceChildren();
   if ($("audit-review-memo")) $("audit-review-memo").value = "";
   if ($("audit-review-feedback")) $("audit-review-feedback").textContent = "";
+  if ($("audit-review-current-badge")) {
+    $("audit-review-current-badge").textContent = "미검토";
+    $("audit-review-current-badge").className = "badge";
+  }
+  if ($("audit-review-status-select")) $("audit-review-status-select").selectedIndex = 0;
   if ($("audit-review-display")) $("audit-review-display").hidden = true;
   if ($("audit-review-prev-memo")) $("audit-review-prev-memo").textContent = "—";
   if ($("audit-passphrase")) $("audit-passphrase").value = "";
@@ -651,7 +695,7 @@ function clearAuditState() {
 }
 
 function resetAutoLockTimer() {
-  if (!contentAuditStatus || contentAuditStatus.locked) {
+  if (auditLockPending || !contentAuditStatus || contentAuditStatus.locked) {
     stopAutoLockTimer();
     return;
   }
@@ -689,8 +733,13 @@ function updateCountdownDisplay() {
   }
 }
 
-async function autoLockStore() {
-  if (!token) return;
+async function lockAuditStore(message) {
+  if (!token || auditLockPending) return;
+  const current = generation;
+  auditLockPending = true;
+  auditLockEpoch++;
+  clearAuditState();
+  stopAutoLockTimer();
   try {
     await fetch("/admin/api/content-audit/lock", {
       method: "POST",
@@ -699,24 +748,38 @@ async function autoLockStore() {
       cache: "no-store",
     });
   } catch (_) {}
-  clearAuditState();
+  if (current !== generation) return;
+  auditLockPending = false;
   if (contentAuditStatus) contentAuditStatus.locked = true;
   updateAuditStatusUI();
-  setLiveStatus("일정 시간 동안 활동이 없어 내용 감사 저장소가 자동으로 잠겼습니다.");
+  setLiveStatus(message);
+}
+
+function autoLockStore() {
+  return lockAuditStore("일정 시간 동안 활동이 없어 내용 감사 저장소가 자동으로 잠겼습니다.");
 }
 
 async function fetchAuditOverview() {
   if (!token) return;
+  const current = generation;
+  const lockEpoch = auditLockEpoch;
+  const readStatus = !auditLockPending;
   try {
     const [statusRes, listRes] = await Promise.all([
       fetch("/admin/api/content-audit/status", { headers: { "X-SecureGateway-Token": token }, cache: "no-store" }),
       fetch("/admin/api/content-audit/list", { headers: { "X-SecureGateway-Token": token }, cache: "no-store" }),
     ]);
-    if (statusRes.ok) {
-      contentAuditStatus = await statusRes.json();
+    if (statusRes.ok && readStatus) {
+      const status = await statusRes.json();
+      if (current !== generation) return;
+      if (lockEpoch === auditLockEpoch) {
+        contentAuditStatus = status;
+        if (status.locked && activeAuditRequestId) clearAuditState();
+      }
     }
     if (listRes.ok) {
       const listData = await listRes.json();
+      if (current !== generation) return;
       contentAuditRequestsMap.clear();
       if (Array.isArray(listData.requests)) {
         for (const req of listData.requests) {
@@ -839,10 +902,12 @@ async function openAuditForRequest(requestId) {
 }
 
 async function loadAuditRequest(requestId) {
-  if (!token || !requestId) return;
+  if (!token || !requestId || auditLockPending || contentAuditStatus?.locked) return;
   clearAuditState();
+  const current = auditRequestEpoch;
   activeAuditRequestId = requestId;
 
+  if ($("audit-request-select")) $("audit-request-select").value = requestId;
   if ($("audit-request-view")) $("audit-request-view").hidden = false;
   if ($("audit-meta-id")) $("audit-meta-id").textContent = requestId;
   if ($("audit-meta-status")) $("audit-meta-status").textContent = "복호화 및 분석 중...";
@@ -858,6 +923,7 @@ async function loadAuditRequest(requestId) {
       cache: "no-store",
     });
 
+    if (current !== auditRequestEpoch) return;
     if (!res.ok) {
       if (res.status === 423) {
         throw new Error("저장소가 잠겨 있습니다. 상단에서 잠금 해제 후 확인하세요.");
@@ -869,11 +935,17 @@ async function loadAuditRequest(requestId) {
     }
 
     const data = await res.json();
-    activeAuditData = data;
+    if (current !== auditRequestEpoch) return;
+    if (data.metadata?.request_id && data.metadata.request_id !== requestId) {
+      throw new Error("선택한 요청과 감사 기록의 요청 ID가 일치하지 않습니다.");
+    }
     renderAuditRequest(data);
+    activeAuditData = data;
+    setAuditActionsEnabled(true);
     populateAuditRequestSelect();
     setLiveStatus(`${requestId} 요청의 치환·복원 감사 내역을 불러왔습니다.`);
   } catch (err) {
+    if (current !== auditRequestEpoch) return;
     if ($("audit-meta-status")) $("audit-meta-status").textContent = err.message;
     setLiveStatus(`오류: ${err.message}`);
   }
@@ -1162,31 +1234,15 @@ if ($("audit-unlock-form")) {
 }
 
 if ($("audit-lock-btn")) {
-  $("audit-lock-btn").addEventListener("click", async () => {
-    if (!token) return;
-    try {
-      await fetch("/admin/api/content-audit/lock", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-SecureGateway-Token": token,
-        },
-        body: JSON.stringify({}),
-        cache: "no-store",
-      });
-    } catch (_) {}
-    clearAuditState();
-    stopAutoLockTimer();
-    if (contentAuditStatus) contentAuditStatus.locked = true;
-    updateAuditStatusUI();
-    setLiveStatus("저장소가 잠겼습니다.");
-  });
+  $("audit-lock-btn").addEventListener("click", () => lockAuditStore("저장소가 잠겼습니다."));
 }
 
 if ($("audit-refresh")) {
   $("audit-refresh").addEventListener("click", async () => {
+    const current = auditRequestEpoch;
     await fetchAuditOverview();
     updateAuditStatusUI();
+    if (current !== auditRequestEpoch) return;
     populateAuditRequestSelect();
     if (activeAuditRequestId) {
       loadAuditRequest(activeAuditRequestId);
@@ -1199,6 +1255,8 @@ if ($("audit-request-select")) {
     const selected = e.target.value;
     if (selected) {
       loadAuditRequest(selected);
+    } else {
+      clearAuditState();
     }
   });
 }
@@ -1206,7 +1264,9 @@ if ($("audit-request-select")) {
 if ($("audit-review-form")) {
   $("audit-review-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!token || !activeAuditRequestId) return;
+    if (!token || !activeAuditData) return;
+    const requestId = activeAuditRequestId;
+    const current = auditRequestEpoch;
 
     const status = $("audit-review-status-select")?.value || "정상";
     const memo = $("audit-review-memo")?.value || "";
@@ -1221,13 +1281,14 @@ if ($("audit-review-form")) {
           "X-SecureGateway-Token": token,
         },
         body: JSON.stringify({
-          request_id: activeAuditRequestId,
+          request_id: requestId,
           status,
           memo,
         }),
         cache: "no-store",
       });
 
+      if (current !== auditRequestEpoch) return;
       if (!res.ok) throw new Error("검토 저장에 실패했습니다.");
       if (feedback) feedback.textContent = "검토 결과가 암호화되어 안전하게 저장되었습니다.";
       if ($("audit-review-current-badge")) {
@@ -1238,6 +1299,7 @@ if ($("audit-review-form")) {
       if ($("audit-review-display")) $("audit-review-display").hidden = false;
       setLiveStatus("검토 결과가 저장되었습니다.");
     } catch (err) {
+      if (current !== auditRequestEpoch) return;
       if (feedback) feedback.textContent = err.message || "저장 실패";
     }
   });
@@ -1245,7 +1307,7 @@ if ($("audit-review-form")) {
 
 if ($("audit-btn-delete")) {
   $("audit-btn-delete").addEventListener("click", () => {
-    if (!activeAuditRequestId) return;
+    if (!activeAuditData) return;
     if ($("audit-delete-target-text")) {
       $("audit-delete-target-text").textContent = `삭제 대상: 요청 ID ${activeAuditRequestId}`;
     }
@@ -1261,7 +1323,9 @@ if ($("audit-delete-cancel-btn")) {
 }
 if ($("audit-delete-confirm-btn")) {
   $("audit-delete-confirm-btn").addEventListener("click", async () => {
-    if (!token || !activeAuditRequestId) return;
+    if (!token || !activeAuditData) return;
+    const requestId = activeAuditRequestId;
+    let current = auditRequestEpoch;
     const statusEl = $("audit-delete-status");
     if (statusEl) statusEl.textContent = "삭제 진행 중...";
 
@@ -1272,17 +1336,20 @@ if ($("audit-delete-confirm-btn")) {
           "Content-Type": "application/json",
           "X-SecureGateway-Token": token,
         },
-        body: JSON.stringify({ request_ids: [activeAuditRequestId] }),
+        body: JSON.stringify({ request_ids: [requestId] }),
         cache: "no-store",
       });
 
+      if (current !== auditRequestEpoch) return;
       if (!res.ok) throw new Error("삭제에 실패했습니다.");
-      $("audit-delete-dialog")?.close();
       clearAuditState();
+      current = auditRequestEpoch;
       await fetchAuditOverview();
+      if (current !== auditRequestEpoch) return;
       populateAuditRequestSelect();
       setLiveStatus("요청 감사 기록이 영구 삭제되었습니다.");
     } catch (err) {
+      if (current !== auditRequestEpoch) return;
       if (statusEl) statusEl.textContent = err.message || "삭제 실패";
     }
   });
@@ -1290,7 +1357,7 @@ if ($("audit-delete-confirm-btn")) {
 
 if ($("audit-btn-export")) {
   $("audit-btn-export").addEventListener("click", () => {
-    if (!activeAuditRequestId) return;
+    if (!activeAuditData) return;
     if ($("audit-export-status")) $("audit-export-status").textContent = "";
     if ($("audit-exp-passphrase")) $("audit-exp-passphrase").value = "";
     if ($("audit-exp-confirm-plain")) $("audit-exp-confirm-plain").checked = false;
@@ -1317,7 +1384,9 @@ if ($("audit-exp-fmt-enc") && $("audit-exp-fmt-plain")) {
 if ($("audit-export-form")) {
   $("audit-export-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!token || !activeAuditRequestId) return;
+    if (!token || !activeAuditData) return;
+    const requestId = activeAuditRequestId;
+    const current = auditRequestEpoch;
 
     const statusEl = $("audit-export-status");
     const isPlain = $("audit-exp-fmt-plain") ? $("audit-exp-fmt-plain").checked : false;
@@ -1347,7 +1416,7 @@ if ($("audit-export-form")) {
     }
 
     const payload = {
-      request_ids: [activeAuditRequestId],
+      request_ids: [requestId],
       kinds,
       plaintext: isPlain,
       confirm_plaintext: confirmPlain,
@@ -1369,20 +1438,23 @@ if ($("audit-export-form")) {
         cache: "no-store",
       });
 
+      if (current !== auditRequestEpoch) return;
       if (passphraseInput) passphraseInput.value = "";
 
       if (!res.ok) throw new Error("내보내기에 실패했습니다.");
       const blob = await res.blob();
+      if (current !== auditRequestEpoch) return;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `content-audit-${activeAuditRequestId}.${isPlain ? "json" : "enc"}`;
+      a.download = `content-audit-${requestId}.${isPlain ? "json" : "enc"}`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 100);
 
       $("audit-export-dialog")?.close();
       setLiveStatus("감사 데이터 파일이 다운로드되었습니다.");
     } catch (err) {
+      if (current !== auditRequestEpoch) return;
       if (passphraseInput) passphraseInput.value = "";
       if (statusEl) statusEl.textContent = err.message || "내보내기 실패";
     }

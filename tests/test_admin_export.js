@@ -15,7 +15,7 @@ function setup() {
   function node(tag) {
     return {tag, events: {}, textContent: "", hidden: false,
       addEventListener(name, fn) { this.events[name] = fn; },
-      replaceChildren() {}, append() {}, close() {}, focus() {},
+      replaceChildren() {}, removeAttribute() {}, append() {}, close() {}, focus() {},
       click() { downloads.push(this.download); },
     };
   }

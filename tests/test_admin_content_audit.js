@@ -3,12 +3,14 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { test } = require("node:test");
 const vm = require("node:vm");
 
 function node() {
   return {
     children: [],
     attributes: {},
+    events: {},
     className: "",
     textContent: "",
     hidden: false,
@@ -31,9 +33,9 @@ function node() {
       remove(cls) { if (this.classes) this.classes.delete(cls); },
       contains(cls) { return Boolean(this.classes && this.classes.has(cls)); },
     },
-    addEventListener() {},
-    showModal() {},
-    close() {},
+    addEventListener(name, listener) { this.events[name] = listener; },
+    showModal() { this.open = true; },
+    close() { this.open = false; },
     focus() {},
     querySelectorAll() { return []; },
   };
@@ -285,3 +287,136 @@ assert.ok(ComparisonView, "ComparisonView should be exported on window");
 }
 
 console.log("Admin content audit UI tests passed cleanly (all 7 reasons & ComparisonView verified).");
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function setupRequests() {
+  const elements = new Map();
+  const requests = [];
+  const comparisons = [];
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, node());
+    return elements.get(id);
+  };
+  const sandbox = vm.createContext({
+    document: {
+      ...document,
+      getElementById(id) { return id === "prev-stat-policy-detail" ? null : get(id); },
+    },
+    window: { ...window },
+    ComparisonView: { render: (_, data) => comparisons.push(data) },
+    fetch(url, options) {
+      const pending = deferred();
+      requests.push({ url, options, ...pending });
+      return pending.promise;
+    },
+    setInterval() {},
+    clearInterval() {},
+  });
+  vm.runInContext(source, sandbox);
+  vm.runInContext('token = "fixture";', sandbox);
+  const fire = (id, event = "click", data = { preventDefault() {} }) => get(id).events[event](data);
+  return { get, fire, requests, comparisons, audit: sandbox.window.AuditUI };
+}
+
+const jsonResponse = data => ({ ok: true, json: async () => data });
+const auditRecord = id => ({ metadata: { request_id: id }, stages: {
+  input_sent: { original: `sample-${id}`, masked: "masked" },
+} });
+
+test("clearing a preview discards its late JSON without releasing a newer submission", async () => {
+  const { get, fire, requests, comparisons } = setupRequests();
+  get("preview-text").value = "first sample";
+  const body = deferred();
+  const reading = deferred();
+  const first = fire("preview-submit");
+  requests[0].resolve({ ok: true, json() { reading.resolve(); return body.promise; } });
+  await reading.promise;
+
+  fire("preview-clear");
+  assert.equal(get("preview-text").value, "");
+  assert.equal(get("preview-submit").disabled, false);
+
+  get("preview-text").value = "second sample";
+  const second = fire("preview-submit");
+  const data = { stats: {}, policy: {}, masked: "masked" };
+  body.resolve(data);
+  await first;
+  assert.equal(comparisons.length, 0);
+  assert.equal(get("preview-summary-bar").hidden, true);
+  assert.equal(get("preview-submit").disabled, true);
+  assert.equal(get("preview-status").getAttribute("aria-busy"), "true");
+
+  requests[1].resolve(jsonResponse(data));
+  await second;
+  assert.deepEqual(comparisons.map(item => item.original), ["second sample"]);
+  assert.equal(get("preview-submit").disabled, false);
+});
+
+for (const action of ["nav-overview", "logout"]) {
+  test(`leaving a preview via ${action} ignores a late network error`, async () => {
+    const { get, fire, requests } = setupRequests();
+    get("preview-text").value = "sample";
+    const preview = fire("preview-submit");
+    fire(action);
+    requests[0].reject(new Error("late error"));
+    await preview;
+    assert.equal(get("preview-status").textContent, "");
+    assert.equal(get("preview-status").getAttribute("aria-busy"), undefined);
+  });
+}
+
+test("late audit details preserve the current record and its review and delete targets", async () => {
+  const { get, fire, requests, audit, comparisons } = setupRequests();
+  const first = audit.loadAuditRequest("first");
+  const second = audit.loadAuditRequest("second");
+  assert.equal(get("audit-btn-delete").disabled, true);
+  await fire("audit-review-form", "submit");
+  assert.equal(requests.length, 2);
+  requests[1].resolve(jsonResponse(auditRecord("second")));
+  await second;
+  requests[0].resolve(jsonResponse(auditRecord("first")));
+  await first;
+
+  assert.equal(get("audit-meta-id").textContent, "second");
+  assert.deepEqual(comparisons.map(item => item.original), ["sample-second"]);
+  const review = fire("audit-review-form", "submit");
+  assert.equal(JSON.parse(requests[2].options.body).request_id, "second");
+  fire("audit-btn-delete");
+  assert.match(get("audit-delete-target-text").textContent, /second/);
+  const deletion = fire("audit-delete-confirm-btn");
+  assert.deepEqual(JSON.parse(requests[3].options.body).request_ids, ["second"]);
+
+  const third = audit.loadAuditRequest("third");
+  assert.equal(get("audit-delete-dialog").open, false);
+  requests[4].resolve(jsonResponse(auditRecord("third")));
+  await third;
+  requests[2].reject(new Error("late review error"));
+  requests[3].resolve(jsonResponse({}));
+  await Promise.all([review, deletion]);
+  assert.equal(get("audit-review-feedback").textContent, "");
+  assert.equal(get("audit-meta-id").textContent, "third");
+});
+
+for (const action of ["nav-overview", "logout", "audit-lock-btn", "auto-lock"]) {
+  test(`audit JSON finishing after ${action} cannot restore decrypted state`, async () => {
+    const { get, fire, requests, audit, comparisons } = setupRequests();
+    const body = deferred();
+    const reading = deferred();
+    const detail = audit.loadAuditRequest("sample");
+    requests[0].resolve({ ok: true, json() { reading.resolve(); return body.promise; } });
+    await reading.promise;
+    const cleanup = action === "auto-lock" ? audit.autoLockStore() : fire(action);
+    body.resolve(auditRecord("sample"));
+    await detail;
+    assert.equal(audit.hasDecryptedState(), false);
+    assert.equal(get("audit-request-view").hidden, true);
+    assert.equal(comparisons.length, 0);
+    if (requests[1]) requests[1].resolve(jsonResponse({}));
+    await cleanup;
+  });
+}

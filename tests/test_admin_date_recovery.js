@@ -6,7 +6,7 @@ const elements = new Map();
 let filters = [["since", "10000-01-01T00:00"]], requests = 0;
 const document = {hidden: false, getElementById(id) {
   if (!elements.has(id)) elements.set(id, {events: {}, value: "", textContent: "", hidden: false,
-    addEventListener(event, fn) { this.events[event] = fn; }, replaceChildren() {}, close() {}, focus() {}});
+    addEventListener(event, fn) { this.events[event] = fn; }, replaceChildren() {}, removeAttribute() {}, close() {}, focus() {}});
   return elements.get(id);
 }};
 const context = vm.createContext({document, Date, Number, URLSearchParams,
