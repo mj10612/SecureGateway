@@ -525,6 +525,12 @@ if ($("preview-text")) {
 if ($("preview-file-input")) {
   $("preview-file-input").addEventListener("change", (event) => {
     const current = ++previewFileEpoch;
+    loadedFileText = "";
+    loadedFileName = "";
+    $("preview-file-info").textContent = "";
+    $("preview-file-info").hidden = true;
+    markPreviewStale();
+    $("preview-status").textContent = "";
     const file = event.target.files && event.target.files[0];
     if (!file) return;
     const reader = new FileReader();
@@ -536,20 +542,22 @@ if ($("preview-file-input")) {
         loadedFileName = file.name;
         $("preview-file-info").textContent = `선택된 파일: ${file.name} (${num(file.size)} bytes, UTF-8 정상 검증)`;
         $("preview-file-info").hidden = false;
-        $("preview-status").textContent = "";
-        markPreviewStale();
+        if (!$("pane-file").hidden) $("preview-status").textContent = "";
       } catch (err) {
         loadedFileText = "";
         loadedFileName = "";
         $("preview-file-input").value = "";
         $("preview-file-info").textContent = err.message;
         $("preview-file-info").hidden = false;
-        $("preview-status").textContent = err.message;
+        if (!$("pane-file").hidden) $("preview-status").textContent = err.message;
       }
     };
     reader.onerror = () => {
       if (current !== previewFileEpoch) return;
-      $("preview-status").textContent = "파일을 읽을 수 없습니다.";
+      $("preview-file-input").value = "";
+      $("preview-file-info").textContent = "파일을 읽을 수 없습니다.";
+      $("preview-file-info").hidden = false;
+      if (!$("pane-file").hidden) $("preview-status").textContent = $("preview-file-info").textContent;
     };
     reader.readAsArrayBuffer(file);
   });

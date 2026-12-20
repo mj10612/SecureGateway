@@ -298,6 +298,7 @@ function setupRequests() {
   const elements = new Map();
   const requests = [];
   const comparisons = [];
+  const readers = [];
   const get = id => {
     if (!elements.has(id)) elements.set(id, node());
     return elements.get(id);
@@ -309,6 +310,14 @@ function setupRequests() {
     },
     window: { ...window },
     ComparisonView: { render: (_, data) => comparisons.push(data) },
+    TextDecoder,
+    FileReader: class {
+      readAsArrayBuffer(file) { readers.push(this); }
+      finish(text) {
+        this.result = new TextEncoder().encode(text);
+        this.onload();
+      }
+    },
     fetch(url, options) {
       const pending = deferred();
       requests.push({ url, options, ...pending });
@@ -320,13 +329,89 @@ function setupRequests() {
   vm.runInContext(source, sandbox);
   vm.runInContext('token = "fixture";', sandbox);
   const fire = (id, event = "click", data = { preventDefault() {} }) => get(id).events[event](data);
-  return { get, fire, requests, comparisons, audit: sandbox.window.AuditUI };
+  return { get, fire, requests, comparisons, readers, audit: sandbox.window.AuditUI };
 }
 
 const jsonResponse = data => ({ ok: true, json: async () => data });
 const auditRecord = id => ({ metadata: { request_id: id }, stages: {
   input_sent: { original: `sample-${id}`, masked: "masked" },
 } });
+
+test("selecting a replacement file immediately invalidates an old preview", async () => {
+  const { get, fire, readers, requests, comparisons } = setupRequests();
+  fire("tab-file");
+  fire("preview-file-input", "change", { target: { files: [{ name: "old.txt", size: 10 }] } });
+  readers[0].finish("old sample");
+  const old = fire("preview-submit");
+
+  fire("preview-file-input", "change", { target: { files: [{ name: "new.txt", size: 10 }] } });
+  requests[0].resolve(jsonResponse({ stats: {}, policy: {}, masked: "old masked" }));
+  await old;
+  assert.equal(comparisons.length, 0);
+  assert.equal(get("preview-submit").disabled, false);
+  const premature = fire("preview-submit");
+  assert.equal(requests.length, 1);
+  await premature;
+
+  readers[1].finish("new sample");
+  const latest = fire("preview-submit");
+  assert.equal(JSON.parse(requests[1].options.body).text, "new sample");
+  requests[1].resolve(jsonResponse({ stats: {}, policy: {}, masked: "new masked" }));
+  await latest;
+  assert.deepEqual(comparisons.map(item => item.original), ["new sample"]);
+});
+
+for (const failure of ["read error", "invalid file", "empty selection"]) {
+  test(`${failure} cannot submit the previously selected file`, async () => {
+    const { fire, readers, requests } = setupRequests();
+    fire("tab-file");
+    fire("preview-file-input", "change", { target: { files: [{ name: "old.txt", size: 10 }] } });
+    readers[0].finish("old sample");
+
+    const files = failure === "empty selection" ? [] : [{ name: "next.txt", size: 10 }];
+    fire("preview-file-input", "change", { target: { files } });
+    if (failure === "read error") readers[1].onerror();
+    if (failure === "invalid file") readers[1].finish("\0invalid");
+    const submission = fire("preview-submit");
+    assert.equal(requests.length, 0);
+    await submission;
+  });
+}
+
+test("finishing a file read cannot invalidate a newer direct preview", async () => {
+  const { get, fire, readers, requests, comparisons } = setupRequests();
+  fire("tab-file");
+  fire("preview-file-input", "change", { target: { files: [{ name: "sample.txt", size: 10 }] } });
+  fire("tab-direct");
+  get("preview-text").value = "direct sample";
+  const direct = fire("preview-submit");
+  readers[0].finish("file sample");
+  assert.equal(get("preview-submit").disabled, true);
+  assert.equal(get("preview-status").getAttribute("aria-busy"), "true");
+  requests[0].resolve(jsonResponse({ stats: {}, policy: {}, masked: "masked" }));
+  await direct;
+  assert.deepEqual(comparisons.map(item => item.original), ["direct sample"]);
+});
+
+test("late file readers cannot replace a newer file or restore a cleared file", async () => {
+  const { fire, readers, requests } = setupRequests();
+  fire("tab-file");
+  const select = name => fire("preview-file-input", "change", { target: { files: [{ name, size: 10 }] } });
+  select("first.txt");
+  select("second.txt");
+  readers[1].finish("second sample");
+  readers[0].finish("first sample");
+  const preview = fire("preview-submit");
+  assert.equal(JSON.parse(requests[0].options.body).text, "second sample");
+  requests[0].resolve(jsonResponse({ stats: {}, policy: {}, masked: "masked" }));
+  await preview;
+
+  select("third.txt");
+  fire("preview-clear");
+  readers[2].finish("third sample");
+  await fire("preview-submit");
+  assert.equal(requests.length, 1);
+});
 
 test("clearing a preview discards its late JSON without releasing a newer submission", async () => {
   const { get, fire, requests, comparisons } = setupRequests();
