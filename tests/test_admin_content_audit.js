@@ -420,3 +420,31 @@ for (const action of ["nav-overview", "logout", "audit-lock-btn", "auto-lock"]) 
     await cleanup;
   });
 }
+
+for (const [id, event] of [
+  ["preview-text", "input"],
+  ["preview-lang", "change"],
+  ["preview-mode", "change"],
+  ["tab-file", "click"],
+  ["tab-direct", "click"],
+]) {
+  test(`changing ${id} discards a pending preview and allows a new submission`, async () => {
+    const { get, fire, requests, comparisons } = setupRequests();
+    get("preview-text").value = "old sample";
+    const old = fire("preview-submit");
+    fire(id, event);
+    assert.equal(get("preview-submit").disabled, false);
+    assert.equal(get("preview-status").getAttribute("aria-busy"), undefined);
+    requests[0].resolve(jsonResponse({ stats: {}, policy: {}, masked: "old masked" }));
+    await old;
+    assert.equal(comparisons.length, 0);
+    assert.notEqual(get("preview-status").textContent, "처리 중…");
+    // A direct input can be submitted immediately after changing the inputs.
+    get("pane-direct").hidden = false;
+    get("preview-text").value = "new sample";
+    const latest = fire("preview-submit");
+    requests[1].resolve(jsonResponse({ stats: {}, policy: {}, masked: "new masked" }));
+    await latest;
+    assert.deepEqual(comparisons.map(item => item.original), ["new sample"]);
+  });
+}

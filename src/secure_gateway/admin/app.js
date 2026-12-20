@@ -396,6 +396,11 @@ function clearPreviewState() {
 }
 
 function markPreviewStale() {
+  previewEpoch++;
+  if ($("preview-submit")?.disabled) {
+    $("preview-status").textContent = "";
+    resetPreviewBusy();
+  }
   if (hasActiveResult && $("preview-stale")) {
     $("preview-stale").hidden = false;
   }
