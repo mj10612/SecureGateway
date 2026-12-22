@@ -533,3 +533,36 @@ for (const [id, event] of [
     assert.deepEqual(comparisons.map(item => item.original), ["new sample"]);
   });
 }
+
+test("review saves cannot overlap or release another record's save button", async () => {
+  const { audit, requests, get, fire } = setupRequests();
+  const select = async id => {
+    const detail = audit.loadAuditRequest(id);
+    requests.at(-1).resolve(jsonResponse(auditRecord(id)));
+    await detail;
+  };
+  const submit = () => fire("audit-review-form", "submit");
+  const button = get("audit-review-submit");
+  await select("first");
+  const first = submit();
+  assert.equal(button.disabled, true);
+  await submit();
+  assert.equal(requests.length, 2);
+
+  await select("second");
+  assert.equal(button.disabled, false);
+  const second = submit();
+  requests[1].resolve(jsonResponse({}));
+  await first;
+  assert.equal(button.disabled, true);
+  requests[3].reject(new Error("save failed"));
+  await second;
+  assert.equal(button.disabled, false);
+
+  get("audit-review-memo").value = "retry";
+  const retry = submit();
+  requests[4].resolve(jsonResponse({}));
+  await retry;
+  assert.equal(button.disabled, false);
+  assert.equal(get("audit-review-prev-memo").textContent, "retry");
+});

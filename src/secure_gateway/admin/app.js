@@ -1277,7 +1277,9 @@ if ($("audit-request-select")) {
 if ($("audit-review-form")) {
   $("audit-review-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!token || !activeAuditData) return;
+    const submit = $("audit-review-submit");
+    if (!token || !activeAuditData || submit.disabled) return;
+    submit.disabled = true;
     const requestId = activeAuditRequestId;
     const current = auditRequestEpoch;
 
@@ -1314,6 +1316,8 @@ if ($("audit-review-form")) {
     } catch (err) {
       if (current !== auditRequestEpoch) return;
       if (feedback) feedback.textContent = err.message || "저장 실패";
+    } finally {
+      if (current === auditRequestEpoch) submit.disabled = false;
     }
   });
 }
