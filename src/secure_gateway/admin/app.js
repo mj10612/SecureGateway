@@ -669,7 +669,7 @@ function setLiveStatus(msg) {
 }
 
 function setAuditActionsEnabled(enabled) {
-  for (const id of ["audit-btn-export", "audit-btn-delete", "audit-review-submit"]) {
+  for (const id of ["audit-btn-export", "audit-btn-delete", "audit-delete-confirm-btn", "audit-review-submit"]) {
     if ($(id)) $(id).disabled = !enabled;
   }
 }
@@ -1340,7 +1340,9 @@ if ($("audit-delete-cancel-btn")) {
 }
 if ($("audit-delete-confirm-btn")) {
   $("audit-delete-confirm-btn").addEventListener("click", async () => {
-    if (!token || !activeAuditData) return;
+    const confirmButton = $("audit-delete-confirm-btn");
+    if (!token || !activeAuditData || confirmButton.disabled) return;
+    confirmButton.disabled = true;
     const requestId = activeAuditRequestId;
     let current = auditRequestEpoch;
     const statusEl = $("audit-delete-status");
@@ -1368,6 +1370,7 @@ if ($("audit-delete-confirm-btn")) {
     } catch (err) {
       if (current !== auditRequestEpoch) return;
       if (statusEl) statusEl.textContent = err.message || "삭제 실패";
+      if (activeAuditData) confirmButton.disabled = false;
     }
   });
 }

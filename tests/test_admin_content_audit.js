@@ -534,6 +534,33 @@ for (const [id, event] of [
   });
 }
 
+test("pending deletes block duplicate confirmations only for the current record", async () => {
+  const { get, fire, requests, audit } = setupRequests();
+  const button = "audit-delete-confirm-btn";
+  const first = audit.loadAuditRequest("first");
+  requests[0].resolve(jsonResponse(auditRecord("first")));
+  await first;
+  fire("audit-btn-delete");
+  const deletion = fire(button);
+  fire(button);
+  assert.equal(requests.length, 2);
+
+  const second = audit.loadAuditRequest("second");
+  requests[2].resolve(jsonResponse(auditRecord("second")));
+  await second;
+  fire("audit-btn-delete");
+  const next = fire(button);
+  assert.deepEqual(JSON.parse(requests[3].options.body).request_ids, ["second"]);
+  requests[1].reject(new Error("stale"));
+  await deletion;
+  assert.equal(get(button).disabled, true);
+  assert.equal(get("audit-delete-status").textContent.includes("stale"), false);
+  requests[3].reject(new Error("retry"));
+  await next;
+  assert.equal(get(button).disabled, false);
+  assert.equal(get("audit-delete-status").textContent, "retry");
+});
+
 test("review saves cannot overlap or release another record's save button", async () => {
   const { audit, requests, get, fire } = setupRequests();
   const select = async id => {
